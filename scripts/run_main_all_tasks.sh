@@ -110,7 +110,8 @@ if [[ "${BUDGET_PROFILE}" == "paper" ]]; then
   PCQ_GNN_STEPS=300000
   PCQ_GNN_WARMUP=10000
   M3D_STEPS=300000
-  M3D_WARMUP=10000
+  M3D_GNN_WARMUP=10000
+  M3D_TF_WARMUP=30000
   QM9_GNN_STEPS=500000
   QM9_GNN_WARMUP=10000
   QM9_TF_STEPS=300000
@@ -121,7 +122,8 @@ else
   PCQ_GNN_STEPS=100000
   PCQ_GNN_WARMUP=10000
   M3D_STEPS=100000
-  M3D_WARMUP=10000
+  M3D_GNN_WARMUP=10000
+  M3D_TF_WARMUP=10000
   QM9_GNN_STEPS=40000
   QM9_GNN_WARMUP=4000
   QM9_TF_STEPS=40000
@@ -274,14 +276,14 @@ for raw_seed in "${SEED_ARRAY[@]}"; do
           "$(arm_id_for "E3_chemfix_gnn_m3d_${tgt}" "${seed}")" "chemfix_gnn" "m3d" "${tgt}" \
           "configs/chemfix_gnn_m3d.json" \
           "${DATA_ROOT}/m3d_pairs_cache" "${DATA_ROOT}/m3d_pairs_plans" \
-          "random" "${M3D_STEPS}" "${M3D_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
+          "random" "${M3D_STEPS}" "${M3D_GNN_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
       fi
       if framework_enabled "chemfix_transformer"; then
         run_single_task_main \
           "$(arm_id_for "E1_chemfix_tf_m3d_${tgt}" "${seed}")" "chemfix_transformer" "m3d" "${tgt}" \
           "configs/chemfix_transformer_m3d.json" \
           "${DATA_ROOT}/m3d_pairs_cache" "${DATA_ROOT}/m3d_pairs_plans" \
-          "random" "${M3D_STEPS}" "${M3D_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
+          "random" "${M3D_STEPS}" "${M3D_TF_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
       fi
     done
   fi
@@ -294,14 +296,14 @@ for raw_seed in "${SEED_ARRAY[@]}"; do
           "$(arm_id_for "E3_chemfix_gnn_m3d_scaffold_${tgt}" "${seed}")" "chemfix_gnn" "m3d_scaffold" "${tgt}" \
           "configs/chemfix_gnn_m3d.json" \
           "${DATA_ROOT}/m3d_pairs_cache" "${DATA_ROOT}/m3d_pairs_plans" \
-          "scaffold" "${M3D_STEPS}" "${M3D_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
+          "scaffold" "${M3D_STEPS}" "${M3D_GNN_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
       fi
       if framework_enabled "chemfix_transformer"; then
         run_single_task_main \
           "$(arm_id_for "E1_chemfix_tf_m3d_scaffold_${tgt}" "${seed}")" "chemfix_transformer" "m3d_scaffold" "${tgt}" \
           "configs/chemfix_transformer_m3d.json" \
           "${DATA_ROOT}/m3d_pairs_cache" "${DATA_ROOT}/m3d_pairs_plans" \
-          "scaffold" "${M3D_STEPS}" "${M3D_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
+          "scaffold" "${M3D_STEPS}" "${M3D_TF_WARMUP}" "${PER_GPU_BATCH}" "${ACCUM_1024}" "${seed}"
       fi
     done
   fi

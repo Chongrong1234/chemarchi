@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 # Main Table II: Molecule3D Full Mainstream Method Benchmark (GotenNet Table 2 Style, Zero Test-Time DFT).
 #
-# Protocol ("DFT allowed in training, strictly forbidden at evaluation"):
+# Protocol (Aligned with DeMol ICLR 2026 PCQM4Mv2 Settings — Zero Test-Time DFT, Zero MMFF Screening):
+#   - RDKit Conformer Protocol:
+#       Single deterministic RDKit conformer (`--rdkit-conformer-mode demol_single`, `num_confs=1`:
+#       `EmbedMolecule(seed=42)` + single-conformer local relaxation, ZERO multi-conformer MMFF energy
+#       screening/selection), matching DeMol / Uni-Mol evaluation on PCQM4Mv2.
 #   - External 3D Baselines (`schnet..visnet`, `goten_r0`, `demol_r0`):
 #       Trained on Molecule3D official DFT equilibrium geometries (`--input-geom dft`),
-#       validated (checkpoint selection) and tested strictly on RDKit 16-choose-1 MMFF
-#       conformers (`--eval-input-geom rdkit`, zero test-time DFT!).
+#       validated (checkpoint selection) and tested strictly on DeMol-aligned single-conformer RDKit
+#       geometries (`--eval-input-geom rdkit`, zero test-time DFT!).
+#       `demol_r0` uses DeMol's official PCQM4Mv2 optimization & multi-task 3D training recipe
+#       (`lr=2e-4`, linear decay, 10% warmup, global batch 1024, `EMA=0.999`, `mask=0.15`, `coord_noise=0.1`,
+#       `w_prop=w_mask=w_coord=w_bond=1.0`).
 #   - 2D / 2D->3D Baselines (`gin_vn`, `gtmgc_ckpt`):
 #       `gin_vn` uses 2D molecular topology only; `gtmgc_ckpt` uses official M3D DFT-supervised
 #       2D->3D weights evaluated without test-time DFT.
 #   - Our Dual Conformation Refinement Frameworks (`chemfix_gnn`, `chemfix_transformer`, R=3):
-#       Trained on RDKit 16-choose-1 MMFF input conformers (`--input-geom rdkit`) using
+#       Trained on single-conformer RDKit inputs (`--input-geom rdkit`, zero MMFF screening) using
 #       training-set DFT plane/basin labels as closed-loop geometric supervision, and
-#       evaluated strictly on RDKit conformers (`--eval-input-geom rdkit`).
+#       evaluated strictly on single-conformer RDKit inputs (`--eval-input-geom rdkit`).
 #
 # Following GotenNet (ICLR 2025) Table 2's exact 5-column evaluation protocol per model:
 #   - Random Split (6:2:2)   : `mu` (D), `homo` (eV), `lumo` (eV), `gap` (eV) -> `std.` auto-computed
@@ -112,10 +119,12 @@ ACCUM_1024=$(( (GLOBAL_BATCH + DENOM - 1) / DENOM ))
 
 if [[ "${BUDGET_PROFILE}" == "paper" ]]; then
   M3D_STEPS=300000
-  M3D_WARMUP=10000
+  M3D_GNN_WARMUP=10000
+  M3D_TF_WARMUP=30000
 else
   M3D_STEPS=100000
-  M3D_WARMUP=10000
+  M3D_GNN_WARMUP=10000
+  M3D_TF_WARMUP=10000
 fi
 
 if [[ "${DRY_RUN}" == "1" ]] || (( NPROC_PER_NODE <= 1 )); then
@@ -209,7 +218,7 @@ run_external_track_col() {
     --suite-role vanilla_baseline \
     --suite-dataset "${ds_tag}" \
     --set-train "total_steps=${M3D_STEPS}" \
-    --set-train "warmup_steps=${M3D_WARMUP}" \
+    --set-train "warmup_steps=${M3D_GNN_WARMUP}" \
     --set-train "batch_size=${PER_GPU_BATCH}" \
     --set-train "accum_steps=${ACCUM_1024}" \
     --set-train "num_workers=${NUM_WORKERS}" \
@@ -258,6 +267,10 @@ run_native_backbone_col() {
     enabled_str="false"
     train_geom="dft"
   fi
+  local warmup_steps="${M3D_GNN_WARMUP}"
+  if [[ "${track}" == "demol" || "${track}" == "chemfix_transformer" ]]; then
+    warmup_steps="${M3D_TF_WARMUP}"
+  fi
 
   echo "== [M3D ${role} R=${rounds} (${train_geom^^}-Train -> RDKit-Eval) | ${track} | ${ds_tag} | target=${tgt}] -> ${out_dir} =="
   "${LAUNCH[@]}" train \
@@ -273,7 +286,7 @@ run_native_backbone_col() {
     --suite-role "${role}" \
     --suite-dataset "${ds_tag}" \
     --set-train "total_steps=${M3D_STEPS}" \
-    --set-train "warmup_steps=${M3D_WARMUP}" \
+    --set-train "warmup_steps=${warmup_steps}" \
     --set-train "batch_size=${PER_GPU_BATCH}" \
     --set-train "accum_steps=${ACCUM_1024}" \
     --set-train "num_workers=${NUM_WORKERS}" \

@@ -113,6 +113,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Materialize DFT-torsion-aligned pos_dft.npy into cache directory",
     )
+    p_conv.add_argument(
+        "--rdkit-conformer-mode",
+        choices=("recorded", "demol_single", "etkdg_single"),
+        default="recorded",
+        help=(
+            "RDKit conformer source: 'recorded' keeps pos from pairs JSONL; "
+            "'demol_single' regenerates DeMol/Uni-Mol single-conformer RDKit (num_confs=1, zero MMFF screening); "
+            "'etkdg_single' regenerates single unrelaxed ETKDG conformer (zero MMFF)"
+        ),
+    )
     p_conv.add_argument("--val-size", type=int, default=None, help="Explicit validation set count override")
     p_conv.add_argument("--test-size", type=int, default=None, help="Explicit test set count override")
     p_conv.add_argument(
@@ -134,7 +144,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ssp.add_argument("--split-key", default="valid", help="Split key in split-file (valid | test-dev | test-challenge)")
     p_ssp.add_argument("--smiles-col", default="smiles")
     p_ssp.add_argument("--gap-col", default="homolumogap")
-    p_ssp.add_argument("--num-confs", type=int, default=16, help="ETKDGv3+MMFF94 best-of-K conformers")
+    p_ssp.add_argument(
+        "--num-confs",
+        type=int,
+        default=1,
+        help="Number of RDKit conformers (default: 1 = DeMol/PCQ single-conformer protocol, no MMFF screening)",
+    )
+    p_ssp.add_argument(
+        "--conformer-mode",
+        choices=("demol_single", "etkdg_single", "mmff_best_of_k"),
+        default="demol_single",
+        help="Conformer generation protocol (default: demol_single = single EmbedMolecule + local relax, zero MMFF screening)",
+    )
     p_ssp.add_argument("--workers", type=int, default=1)
     p_ssp.add_argument("--limit", type=int, default=None)
     p_ssp.add_argument("--seed", type=int, default=42)
@@ -1310,6 +1331,7 @@ def main(argv: list[str] | None = None) -> int:
             also_scaffold_split=args.also_scaffold_split,
             also_internal_val=args.also_internal_val,
             save_oracle_pos=args.save_oracle_pos,
+            rdkit_conformer_mode=args.rdkit_conformer_mode,
             val_size=args.val_size,
             test_size=args.test_size,
             allow_no_rdkit=args.allow_no_rdkit,
@@ -1327,6 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
             smiles_col=args.smiles_col,
             gap_col=args.gap_col,
             num_confs=args.num_confs,
+            conformer_mode=args.conformer_mode,
             workers=args.workers,
             limit=args.limit,
             seed=args.seed,

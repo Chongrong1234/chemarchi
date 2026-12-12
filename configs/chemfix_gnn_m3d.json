@@ -26,7 +26,8 @@
     "eval_every": 2500,
     "save_every": 10000,
     "split_variant": "random",
-    "input_geom": "rdkit"
+    "input_geom": "rdkit",
+    "eval_input_geom": "rdkit"
   },
   "refine": {
     "enabled": true,

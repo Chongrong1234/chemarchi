@@ -667,7 +667,7 @@ class ClosedLoopTrainer:
         """Equal-compute test-time K-conformer ensemble evaluation for R=0 baseline comparison.
 
         Averages property predictions over ``ensemble_k`` forward passes per molecule
-        (conformer 0 = input RDKit best-of-16 conformer; conformers 1..K-1 = independent
+        (conformer 0 = input RDKit conformer; conformers 1..K-1 = independent
         isometric torsion-basin conformers). For ``K = R + 1`` (e.g. ``K = 4`` vs ``R = 3``),
         this matches the exact backbone forward-pass budget of closed-loop refinement.
         """

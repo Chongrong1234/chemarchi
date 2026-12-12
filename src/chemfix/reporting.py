@@ -1700,7 +1700,11 @@ def _build_main_all_tasks_manifest(
                 "unit": TARGET_UNITS.get(target, "meV"),
                 "split_protocol": split_protocol,
                 "role": role,
-                "input_geom": "RDKit 16选1 MMFF (严禁测试期DFT)",
+                "input_geom": (
+                    "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选，严禁测试期DFT)"
+                    if dataset in ("m3d", "m3d_scaffold")
+                    else "RDKit (严禁测试期DFT)"
+                ),
                 "rounds": rounds,
                 "steps": steps,
                 "config": config_name,
@@ -2296,30 +2300,40 @@ def _method_row_key_and_label(rec: ArmRecord) -> tuple[tuple[int, int, str], str
             f"RDKit {rec.ensemble_k}-Conf Avg",
         )
     if rec.role == "main" or rec.n_rounds > 0:
+        main_geom = (
+            "RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象闭环精修评测"
+            if rec.dataset in ("m3d", "m3d_scaffold")
+            else "RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测"
+        )
         if rec.track == "goten":
             return (
                 (9, t_order, f"chemfix_gnn_r{rec.n_rounds}"),
                 f"**ChemFix-GNN (R={rec.n_rounds}, Ours)**",
-                "RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测",
+                main_geom,
             )
         if rec.track == "demol":
             return (
                 (9, t_order, f"chemfix_tf_r{rec.n_rounds}"),
                 f"**ChemFix-Transformer (R={rec.n_rounds}, Ours)**",
-                "RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测",
+                main_geom,
             )
         return (
             (9, t_order, f"chemfix_r{rec.n_rounds}"),
             f"**{disp_name} + ChemFix (R={rec.n_rounds}, Ours)**",
-            "RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测",
+            main_geom,
         )
     if rec.train_input_geom == "dft":
         return (
             (2, t_order, "dft_r0"),
             f"{disp_name} (DFT-Train, RDKit-Eval R=0)",
-            "DFT 训练 → RDKit 16选1 MMFF 评测",
+            "DFT 训练 → RDKit 单构象评测 (对齐 DeMol/PCQ，无 MMFF 筛选)",
         )
-    return ((2, t_order, "r0"), f"{disp_name} (RDKit R=0)", "RDKit 16选1 MMFF")
+    r0_geom = (
+        "RDKit 单构象 (无 MMFF 筛选)"
+        if rec.dataset in ("m3d", "m3d_scaffold")
+        else "RDKit (无测试期 DFT)"
+    )
+    return ((2, t_order, "r0"), f"{disp_name} (RDKit R=0)", r0_geom)
 
 
 def _render_pcq_dataset_table(records: list[ArmRecord]) -> str:
@@ -2363,7 +2377,7 @@ def _render_m3d_goten_style_table(records: list[ArmRecord]) -> str:
     lines = [
         "## 主表 II：Molecule3D 主实验表（GotenNet Table 2 样式，允许训练集 DFT · 评测期严禁给 DFT）",
         "",
-        "> **主表 II 构象协议**：① **顶部斜体独立分隔区**为原论文在**测试期喂入真实 DFT 坐标**的理论上限参考（`DFT-Oracle`，不参与主表无 DFT 排名对比）；② **外部 3D 基线**统一采用 **M3D 官方 DFT 构象训练 → RDKit `16选1 MMFF` 构象验证/测试**；③ **本文双框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 采用 **RDKit 构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 构象测试**（全主表测试期 0 DFT 输入）。",
+        "> **主表 II 构象协议（对齐 DeMol 跑 PCQM4Mv2 设置，禁用 MMFF 多构象能量筛选）**：① **顶部斜体独立分隔区**为原论文在**测试期喂入真实 DFT 坐标**的理论上限参考（`DFT-Oracle`，不参与主表无 DFT 排名对比）；② **外部 3D 基线**统一采用 **M3D 官方 DFT 构象训练 → DeMol/PCQ 同款 RDKit 单构象验证/测试**（`num_confs=1`，严禁用 MMFF 能量筛选多构象）；③ **本文双框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 采用 **RDKit 单构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 单构象测试**（全主表测试期 0 DFT 输入，DeMol / `ChemFix-Transformer` 训练超参与损失与 DeMol PCQ 完全拉齐）。",
         "",
         "| 模型 (Model) | 训练 → 评测构象协议 | $\\mu$ Random ↓ (D) | $\\varepsilon_{\\text{HOMO}}$ Random ↓ (eV) | $\\varepsilon_{\\text{LUMO}}$ Random ↓ (eV) | $\\Delta\\varepsilon$ Random ↓ (eV) | `std.` Random ↓ | $\\Delta\\varepsilon$ Scaffold ↓ (eV) | 全平面 `τ_all` ↓ (°) |",
         "| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -2426,7 +2440,7 @@ def _render_m3d_goten_style_table(records: list[ArmRecord]) -> str:
                     r0_key,
                     {
                         "label": f"{fw_n} (同权重 R=0 @ RDKit)",
-                        "geom": "RDKit 16选1 MMFF",
+                        "geom": "RDKit 单构象 (无 MMFF 筛选)",
                         "random": {},
                         "scaf_gap": None,
                         "taus": [],
@@ -2550,9 +2564,9 @@ def _build_m3d_rdkit_main_manifest(
             elif track == "gtmgc":
                 geom_protocol = "DFT 监督训练 → 2D→3D 评测 (无测试期 DFT)"
             elif role == "main":
-                geom_protocol = "RDKit 训练 (+DFT 几何监督) → RDKit 评测"
+                geom_protocol = "RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象评测"
             else:
-                geom_protocol = "DFT 训练 → RDKit 16选1 评测"
+                geom_protocol = "DFT 训练 → RDKit 单构象评测 (无 MMFF 筛选)"
         arms.append(
             {
                 "idx": len(arms) + 1,
@@ -2623,8 +2637,8 @@ def _build_m3d_rdkit_main_manifest(
             ("leftnet", "--track leftnet --preset base --input-geom dft --eval-input-geom rdkit", "NeurIPS'23 局部标架 SE(3) 等变网络 (M3D DFT 训练 → RDKit 评测)"),
             ("tensornet", "--track tensornet --preset base --input-geom dft --eval-input-geom rdkit", "NeurIPS'23 O(3) 二阶笛卡尔张量等变网络 (M3D DFT 训练 → RDKit 评测)"),
             ("visnet", "--track visnet --preset base --input-geom dft --eval-input-geom rdkit", "Nat. Commun.'24 向量-标量几何交互等变网络 (M3D DFT 训练 → RDKit 评测)"),
-            ("goten", "configs/chemfix_gnn_m3d.json (--no-refine --input-geom dft --eval-input-geom rdkit)", "ICLR'25 原版无改动 GotenNet 在 M3D DFT 构象训练、RDKit 构象评测"),
-            ("demol", "configs/chemfix_transformer_m3d.json (--no-refine --input-geom dft --eval-input-geom rdkit)", "ICLR'26 原版无改动 DeMol 在 M3D DFT 构象训练、RDKit 构象评测"),
+            ("goten", "configs/chemfix_gnn_m3d.json (--no-refine --input-geom dft --eval-input-geom rdkit)", "ICLR'25 原版无改动 GotenNet 在 M3D DFT 构象训练、RDKit 单构象评测"),
+            ("demol", "configs/chemfix_transformer_m3d.json (--no-refine --input-geom dft --eval-input-geom rdkit)", "ICLR'26 原版无改动 DeMol 在 M3D DFT 构象训练、DeMol/PCQ 同款 RDKit 单构象评测（超参与损失对齐 DeMol PCQ）"),
         )
         for tr_c, cfg_c, desc_c in tier_b_models:
             for ds, tgt in goten_t2_cols:
@@ -2686,7 +2700,7 @@ def _build_m3d_rdkit_main_manifest(
     md_lines = [
         "# Molecule3D 主表完整独立原生评测套件清单（对标 GotenNet Table 2 样式 · 允许训练期 DFT · 评测期严禁给 DFT）",
         "",
-        "- **主表 II 构象协议**：① **顶部独立斜体区**保留原论文 `DFT-Oracle` 作为理论上限参考（明确标注测试期使用了 DFT Oracle，不参与主表对比）；② **外部 3D 基线**统一采用 **M3D 官方 DFT 构象训练 → RDKit `16选1 MMFF` 构象验证/测试**；③ **本文双构象修复框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 采用 **RDKit 构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 构象测试**（全主表测试期 0 DFT 输入、零跨库微调）！",
+        "- **主表 II 构象协议（对齐 DeMol 跑 PCQM4Mv2 设置，禁用 MMFF 多构象能量筛选）**：① **顶部独立斜体区**保留原论文 `DFT-Oracle` 作为理论上限参考（明确标注测试期使用了 DFT Oracle，不参与主表对比）；② **外部 3D 基线**统一采用 **M3D 官方 DFT 构象训练 → DeMol/PCQ 同款 RDKit 单构象验证/测试**（`num_confs=1`，严禁用 MMFF 能量筛选多构象）；③ **本文双构象修复框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 采用 **RDKit 单构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 单构象测试**（全主表测试期 0 DFT 输入、零跨库微调）！",
         "- **表格列结构（100% 对齐 GotenNet ICLR'25 Table 2）**：`Random (6:2:2)` 四项性质 `$\\mu$, $\\varepsilon_{\\text{HOMO}}$, $\\varepsilon_{\\text{LUMO}}$, $\\Delta\\varepsilon$` + 自动标准化均值 `std.` + `Scaffold OOD (6:2:2)` `$\\Delta\\varepsilon$`（每个方法 **5 个单任务**）",
         f"- **总计**：**{len(arms)} 项** = **{n_train} 个 M3D 独立原生单任务训练** + **{n_eval} 个零训练评测**",
         "",

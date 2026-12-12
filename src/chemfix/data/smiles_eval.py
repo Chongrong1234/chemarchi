@@ -1,8 +1,9 @@
-"""Official SMILES-only split converter (OGB-LSC PCQM4Mv2 ``valid`` / ``test-dev``).
+"""Official SMILES-only split converter (OGB-LSC PCQM4Mv2 ``valid`` / ``test-dev`` & M3D).
 
-Generates best-of-K MMFF94 RDKit 3D conformers + online SO(3) inference surgery
-plans with a 4-tier fallback guarantee so 100% of official benchmark rows are
-preserved (zero dropped molecules, fully compatible with ``PCQM4Mv2Evaluator``).
+Generates single-conformer RDKit 3D geometries aligned with DeMol (ICLR 2026) /
+Uni-Mol (ICLR 2023) ``inner_smi2coords`` (single deterministic ETKDG embedding +
+optional single-conformer local relaxation, ZERO multi-conformer MMFF energy screening)
++ online SO(3) inference surgery plans with a zero-drop fallback guarantee.
 """
 
 from __future__ import annotations
@@ -64,20 +65,113 @@ def _single_atom_fallback_features(z_list: list[int], pos_arr: np.ndarray) -> Mo
     )
 
 
+def embed_demol_single_rdkit_conformer_on_mol(
+    mol: Any,
+    *,
+    seed: int = 42,
+    mmff_relax: bool = True,
+) -> tuple[np.ndarray, str]:
+    """Embed a single RDKit 3D conformer on ``mol`` (in-place atom order) following DeMol / Uni-Mol.
+
+    Strictly forbids multi-conformer MMFF energy screening/selection:
+      1. Single deterministic ``AllChem.EmbedMolecule(mol, randomSeed=seed)`` (``num_confs=1``);
+         if ``mmff_relax=True``, runs single-conformer ``AllChem.MMFFOptimizeMolecule(mol)``
+         local relaxation without ranking or selecting across multiple conformers.
+      2. Retry ``AllChem.EmbedMolecule(mol, maxAttempts=5000, randomSeed=seed)`` on failure.
+      3. ``AllChem.Compute2DCoords(mol)`` planar fallback (zero dropped molecules).
+    """
+    from rdkit.Chem import AllChem
+
+    n = int(mol.GetNumAtoms())
+    mol.RemoveAllConformers()
+    tier = "demol_single" if mmff_relax else "etkdg_single"
+    try:
+        res = int(AllChem.EmbedMolecule(mol, randomSeed=int(seed)))
+        if res == 0:
+            if mmff_relax:
+                try:
+                    AllChem.MMFFOptimizeMolecule(mol)
+                except Exception:
+                    pass
+            return np.asarray(mol.GetConformer().GetPositions(), dtype=np.float32), tier
+
+        res_heavy = int(AllChem.EmbedMolecule(mol, maxAttempts=5000, randomSeed=int(seed)))
+        if res_heavy == 0:
+            tier = "demol_single_heavy" if mmff_relax else "etkdg_single_heavy"
+            if mmff_relax:
+                try:
+                    AllChem.MMFFOptimizeMolecule(mol)
+                except Exception:
+                    pass
+            return np.asarray(mol.GetConformer().GetPositions(), dtype=np.float32), tier
+
+        tier = "2d_fallback"
+        AllChem.Compute2DCoords(mol)
+        return np.asarray(mol.GetConformer().GetPositions(), dtype=np.float32), tier
+    except Exception:
+        return np.zeros((n, 3), dtype=np.float32), "zero_fallback"
+
+
+def generate_rdkit_demol_conformer(
+    smiles: str,
+    *,
+    seed: int = 42,
+    mmff_relax: bool = True,
+) -> tuple[Any, np.ndarray, list[int], list[list[int]], str]:
+    """Generate a single RDKit 3D conformer from ``smiles`` matching DeMol / Uni-Mol PCQM4Mv2 settings.
+
+    Uses ``num_confs=1`` deterministic embedding and NEVER uses MMFF energy as a conformer
+    screening/selection metric.
+    """
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        mol = Chem.MolFromSmiles(smiles, sanitize=False)
+        if mol is not None:
+            mol.UpdatePropertyCache(strict=False)
+    if mol is None:
+        mol = Chem.MolFromSmiles("C")
+    mol = Chem.AddHs(mol)
+
+    z_list = [int(a.GetAtomicNum()) for a in mol.GetAtoms()]
+    bond_type_to_order = {
+        Chem.BondType.SINGLE: 1,
+        Chem.BondType.DOUBLE: 2,
+        Chem.BondType.TRIPLE: 3,
+        Chem.BondType.AROMATIC: 4,
+    }
+    bonds = [
+        [
+            int(b.GetBeginAtomIdx()),
+            int(b.GetEndAtomIdx()),
+            int(bond_type_to_order.get(b.GetBondType(), 1)),
+            1 if b.IsInRing() else 0,
+        ]
+        for b in mol.GetBonds()
+    ]
+    pos, tier = embed_demol_single_rdkit_conformer_on_mol(
+        mol, seed=int(seed), mmff_relax=mmff_relax
+    )
+    return mol, pos, z_list, bonds, tier
+
+
 def generate_rdkit_best_of_k_conformer(
     smiles: str,
     *,
-    num_confs: int = 16,
+    num_confs: int = 1,
     seed: int = 42,
+    conformer_mode: str = "demol_single",
 ) -> tuple[Any, np.ndarray, list[int], list[list[int]], str]:
-    """Generate a best-of-K MMFF94 3D conformer from ``smiles`` with 4-tier zero-drop fallback.
-
-    Tiers:
-      1. ``ETKDGv3`` K conformers + ``MMFF94`` energy optimization & lowest-energy selection
-      2. ``ETKDGv3`` + ``UFF`` optimization & lowest-energy selection
-      3. ``ETKDGv3(useRandomCoords=True)`` raw 3D embedding
-      4. ``AllChem.Compute2DCoords`` planar fallback (never drops an official row)
-    """
+    """Generate RDKit 3D conformer from ``smiles`` (defaults to DeMol single-conformer, no MMFF screening)."""
+    if conformer_mode == "demol_single" or (conformer_mode != "mmff_best_of_k" and int(num_confs) <= 1):
+        return generate_rdkit_demol_conformer(
+            smiles,
+            seed=seed,
+            mmff_relax=(conformer_mode != "etkdg_single"),
+        )
+    if conformer_mode == "etkdg_single":
+        return generate_rdkit_demol_conformer(smiles, seed=seed, mmff_relax=False)
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
@@ -163,11 +257,15 @@ def generate_rdkit_best_of_k_conformer(
 
 
 def _smiles_worker(
-    args: tuple[int, str, float | None, float, int, int],
+    args: tuple[int, str, float | None, float, int, int, str],
 ) -> tuple[dict[str, Any], str]:
-    mol_idx, smiles, raw_gap, gap_scale, num_confs, seed = args
+    mol_idx, smiles, raw_gap, gap_scale, num_confs, seed, conformer_mode = args
+    eff_seed = int(seed) if conformer_mode != "mmff_best_of_k" else int(seed) + (mol_idx % 100_000)
     mol, pos, z_list, bonds, tier = generate_rdkit_best_of_k_conformer(
-        smiles, num_confs=num_confs, seed=seed + (mol_idx % 100_000)
+        smiles,
+        num_confs=num_confs,
+        seed=eff_seed,
+        conformer_mode=conformer_mode,
     )
     if bonds:
         feats = featurize_from_record(z_list, pos, bonds, mol=mol, allow_no_rdkit=True)
@@ -206,16 +304,21 @@ def convert_smiles_split_to_cache(
     split_key: str = "valid",
     smiles_col: str = "smiles",
     gap_col: str = "homolumogap",
-    num_confs: int = 16,
+    num_confs: int = 1,
+    conformer_mode: str = "demol_single",
     workers: int = 1,
     limit: int | None = None,
     seed: int = 42,
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Convert an official SMILES split (e.g. OGB-LSC PCQM4Mv2 ``valid`` / ``test-dev``) to cache + plans."""
+    if conformer_mode not in ("demol_single", "etkdg_single", "mmff_best_of_k"):
+        raise ValueError(
+            f"conformer_mode must be 'demol_single', 'etkdg_single', or 'mmff_best_of_k', got {conformer_mode!r}"
+        )
     if not rdkit_available():
         raise ImportError(
-            "RDKit is required to generate 3D ETKDG+MMFF conformers from SMILES. "
+            "RDKit is required to generate 3D conformers from SMILES. "
             "Install via: pip install -e '.[rdkit]'"
         )
     if gap_unit not in ("ev", "ha"):
@@ -287,7 +390,7 @@ def convert_smiles_split_to_cache(
         final_order = list(raw_records.keys())
 
     jobs = [
-        (idx, raw_records[idx][0], raw_records[idx][1], gap_scale, num_confs, seed)
+        (idx, raw_records[idx][0], raw_records[idx][1], gap_scale, num_confs, seed, conformer_mode)
         for idx in final_order
     ]
 
@@ -317,6 +420,7 @@ def convert_smiles_split_to_cache(
         "split_key": split_key,
         "n_molecules": len(rows),
         "num_confs": num_confs,
+        "conformer_mode": conformer_mode,
         "tier_counts": tier_counts,
         "elapsed_s": round(time.time() - t0, 2),
     }

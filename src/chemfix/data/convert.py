@@ -52,6 +52,107 @@ from ..constants import (
 )
 from .cache_io import make_scaffold_split, make_split, resolve_dataset_split, write_cache, write_plans
 from .leakage import disambiguate_multishard_indices
+from .smiles_eval import embed_demol_single_rdkit_conformer_on_mol
+
+VALID_RDKIT_CONFORMER_MODES: tuple[str, ...] = ("recorded", "demol_single", "etkdg_single")
+
+
+def _regenerate_single_rdkit_pos_and_realign_plan(
+    mol: Any,
+    old_pos: np.ndarray,
+    plan: dict[str, Any],
+    pos_dft: np.ndarray,
+    *,
+    seed: int,
+    mmff_relax: bool,
+) -> tuple[np.ndarray, dict[str, Any], np.ndarray, str]:
+    """Replace pre-screened MMFF best-of-16 ``old_pos`` with a DeMol single-conformer RDKit ``pos``.
+
+    Preserves exact atom ordering ``0..N-1``, transfers 3D R/S & E/Z stereochemistry from
+    ``pos_dft`` before embedding a single conformer (``num_confs=1``, zero MMFF energy screening),
+    and re-disambiguates graph automorphisms (VF2) so ``pos_dft`` and ``(quad_basin, quad_delta)``
+    remain symmetry-aligned with the new single-conformer RDKit coordinates.
+    """
+    from rdkit import Chem
+
+    n = int(old_pos.shape[0])
+    conf_ref = Chem.Conformer(n)
+    dft_f64 = np.asarray(pos_dft, dtype=np.float64)
+    for idx_a in range(n):
+        conf_ref.SetAtomPosition(
+            idx_a, (float(dft_f64[idx_a, 0]), float(dft_f64[idx_a, 1]), float(dft_f64[idx_a, 2]))
+        )
+    mol.RemoveAllConformers()
+    mol.AddConformer(conf_ref, assignId=True)
+    try:
+        Chem.AssignStereochemistryFrom3D(mol)
+    except Exception:
+        pass
+    finally:
+        # Immediately purge temporary DFT reference coordinates from mol before RDKit embedding
+        mol.RemoveAllConformers()
+
+    pos_new, tier = embed_demol_single_rdkit_conformer_on_mol(
+        mol, seed=int(seed), mmff_relax=mmff_relax
+    )
+
+    quads = np.asarray(plan["quad_atoms"], dtype=np.int32).reshape(-1, 4)
+    if quads.shape[0] == 0:
+        return pos_new, plan, pos_dft, tier
+
+    qtypes = np.asarray(plan["quad_type"], dtype=np.int8)
+    qbasins = np.asarray(plan["quad_basin"], dtype=np.int8).copy()
+    qdeltas = np.asarray(plan["quad_delta"], dtype=np.float32).copy()
+    qrings = np.asarray(plan["quad_ring"], dtype=np.int8)
+
+    # VF2 graph automorphism disambiguation: align symmetric groups (e.g. phenyl/CH3/COO-) to pos_new
+    aligned_dft = np.asarray(pos_dft, dtype=np.float32)
+    labeled_idx = [j for j in range(quads.shape[0]) if int(qbasins[j]) > 0]
+    if labeled_idx:
+        try:
+            matches = list(mol.GetSubstructMatches(mol, uniquify=False, maxMatches=64))
+        except Exception:
+            matches = []
+        if len(matches) > 1:
+            tau_new = [compute_dihedral_deg(quads[j], pos_new) for j in labeled_idx]
+            best_score = float("inf")
+            best_cand = aligned_dft
+            for perm in matches:
+                if len(perm) != n:
+                    continue
+                cand = aligned_dft[np.asarray(perm, dtype=np.int64)]
+                score = 0.0
+                for loc_k, j in enumerate(labeled_idx):
+                    diff = float(wrap_deg(compute_dihedral_deg(quads[j], cand) - tau_new[loc_k]))
+                    score += diff * diff
+                if score < best_score:
+                    best_score = score
+                    best_cand = cand
+            aligned_dft = np.asarray(best_cand, dtype=np.float32)
+
+        for j in labeled_idx:
+            tau_dft_j = compute_dihedral_deg(quads[j], aligned_dft)
+            b_j, d_j = assign_basin_label(tau_dft_j, int(qtypes[j]), int(qrings[j]))
+            qbasins[j] = np.int8(b_j)
+            qdeltas[j] = np.float32(d_j)
+
+    keep = [
+        j for j in range(quads.shape[0]) if not is_axis_degenerate(quads[j], pos_new)
+    ]
+    if not keep:
+        return pos_new, _empty_plan(n), aligned_dft, tier
+
+    keep_arr = np.asarray(keep, dtype=np.int64)
+    updated_plan = {
+        "quad_atoms": quads[keep_arr],
+        "quad_sub": np.asarray(plan["quad_sub"], dtype=bool)[keep_arr],
+        "quad_type": qtypes[keep_arr],
+        "quad_basin": qbasins[keep_arr],
+        "quad_delta": qdeltas[keep_arr],
+        "quad_ring": qrings[keep_arr],
+        "quad_depth": np.asarray(plan["quad_depth"], dtype=np.int16)[keep_arr],
+    }
+    return pos_new, updated_plan, aligned_dft, tier
 
 
 def build_plan_from_record(
@@ -206,10 +307,10 @@ def _parse_record_split(raw_split: Any) -> int | None:
 
 
 def _convert_line_worker(
-    args: tuple[str, float, bool, bool, bool],
+    args: tuple[str, float, bool, bool, bool, str, int],
 ) -> tuple[dict[str, Any] | None, dict[str, int]]:
     """Worker entrypoint: parse raw JSONL line, featurize, and build plan."""
-    line, gap_scale, allow_no_rdkit, need_scaffold, save_oracle_pos = args
+    line, gap_scale, allow_no_rdkit, need_scaffold, save_oracle_pos, rdkit_conformer_mode, base_seed = args
     try:
         rec = json.loads(line)
         z, pos, bonds = rec["z"], rec["pos"], rec["bonds"]
@@ -220,13 +321,45 @@ def _convert_line_worker(
         if mol is None and not allow_no_rdkit:
             return None, {"mol_fail": 1}
 
-        feats = featurize_from_record(z, pos, bonds, mol=mol, allow_no_rdkit=allow_no_rdkit)
+        mol_idx = int(rec.get("key", rec.get("index", 0)))
+        old_pos_arr = np.asarray(pos, dtype=np.float32)
+        plan, counters = build_plan_from_record(
+            rec, old_pos_arr, mol=mol, allow_no_rdkit=allow_no_rdkit
+        )
+
+        raw_dft = rec.get("pos_dft", rec.get("dft_pos", rec.get("pos_d")))
+        pos_dft: np.ndarray | None = None
+        need_dft = bool(save_oracle_pos or rdkit_conformer_mode != "recorded")
+        if raw_dft is not None and len(raw_dft) == len(z):
+            pos_dft = np.asarray(raw_dft, dtype=np.float32)
+        elif need_dft:
+            pos_dft = reconstruct_oracle_dft_pos_numpy(old_pos_arr, plan)
+
+        active_pos: Any = old_pos_arr
+        if rdkit_conformer_mode != "recorded":
+            if mol is not None:
+                assert pos_dft is not None
+                active_pos, plan, pos_dft, _tier = _regenerate_single_rdkit_pos_and_realign_plan(
+                    mol,
+                    old_pos_arr,
+                    plan,
+                    pos_dft,
+                    seed=int(base_seed),
+                    mmff_relax=(rdkit_conformer_mode == "demol_single"),
+                )
+                counters["regen_single_rdkit"] = 1
+            elif not allow_no_rdkit:
+                raise ImportError(
+                    f"RDKit is required for rdkit_conformer_mode={rdkit_conformer_mode!r}."
+                )
+
+        if not save_oracle_pos:
+            pos_dft = None
+
+        feats = featurize_from_record(z, active_pos, bonds, mol=mol, allow_no_rdkit=allow_no_rdkit)
         if feats is None or feats.bond_pairs.shape[0] == 0:
             return None, {"mol_fail": 1}
 
-        plan, counters = build_plan_from_record(
-            rec, feats.pos, mol=mol, allow_no_rdkit=allow_no_rdkit
-        )
         targets = np.full(N_TARGETS, np.nan, dtype=np.float64)
         raw_targets = rec.get("targets")
         if isinstance(raw_targets, (list, tuple)) and len(raw_targets) > 0:
@@ -243,19 +376,11 @@ def _convert_line_worker(
                     targets[col_i] = float(rec[alias]) * scale_i
                     break
 
-        raw_dft = rec.get("pos_dft", rec.get("dft_pos", rec.get("pos_d")))
-        pos_dft: np.ndarray | None = None
-        if raw_dft is not None and len(raw_dft) == len(z):
-            pos_dft = np.asarray(raw_dft, dtype=np.float32)
-        elif save_oracle_pos:
-            pos_dft = reconstruct_oracle_dft_pos_numpy(feats.pos, plan)
-
         scaffold_key = (
             compute_scaffold_key(z, bonds, mol=mol) if need_scaffold else ""
         )
 
         counters.setdefault("mol_fail", 0)
-        mol_idx = int(rec.get("key", rec.get("index", 0)))
         return {
             "feats": feats,
             "plan": plan,
@@ -297,6 +422,7 @@ def convert_pairs_to_cache(
     also_scaffold_split: bool = False,
     also_internal_val: bool = False,
     save_oracle_pos: bool = False,
+    rdkit_conformer_mode: str = "recorded",
     val_size: int | None = None,
     test_size: int | None = None,
     allow_no_rdkit: bool = False,
@@ -305,6 +431,10 @@ def convert_pairs_to_cache(
     """Stream-convert a ``pairs`` JSONL(.gz) archive into ``cache_out`` and ``plans_out``."""
     if gap_unit not in ("ha", "ev"):
         raise ValueError(f"gap_unit must be 'ha' or 'ev', got {gap_unit!r}")
+    if rdkit_conformer_mode not in VALID_RDKIT_CONFORMER_MODES:
+        raise ValueError(
+            f"rdkit_conformer_mode must be one of {VALID_RDKIT_CONFORMER_MODES}, got {rdkit_conformer_mode!r}"
+        )
     if not allow_no_rdkit and not rdkit_available():
         raise ImportError(
             "RDKit is required for production pairs conversion. "
@@ -326,7 +456,15 @@ def convert_pairs_to_cache(
     }
     rows: list[dict[str, Any]] = []
     jobs = (
-        (line, gap_scale, allow_no_rdkit, need_scaffold, save_oracle_pos)
+        (
+            line,
+            gap_scale,
+            allow_no_rdkit,
+            need_scaffold,
+            save_oracle_pos,
+            rdkit_conformer_mode,
+            int(seed),
+        )
         for line in _iter_jsonl_lines(pairs_path, limit)
     )
     t0 = time.time()
@@ -421,6 +559,7 @@ def convert_pairs_to_cache(
         "n_out": len(rows),
         "gap_unit": gap_unit,
         "split_mode": split_mode,
+        "rdkit_conformer_mode": rdkit_conformer_mode,
         "split_counts": split_counts,
         "scaffold_split_counts": scaffold_split_counts,
         "counters": counters,

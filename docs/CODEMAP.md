@@ -10,7 +10,7 @@ chem-fix/
 │   ├── chemfix_gnn_m3d.json         # ChemFix-GNN Molecule3D 6:2:2 独立从头训练配置
 │   ├── chemfix_gnn_qm9.json         # ChemFix-GNN QM9 全 12 性质独立从头训练配置
 │   ├── chemfix_transformer_pcq.json # ChemFix-Transformer (Transformer 构象修复框架) PCQM4Mv2 1.5M 独立从头训练配置
-│   ├── chemfix_transformer_m3d.json # ChemFix-Transformer Molecule3D 独立从头训练配置
+│   ├── chemfix_transformer_m3d.json # ChemFix-Transformer Molecule3D 独立从头训练配置（对齐 DeMol PCQ 线性衰减/10% warmup/四项损失）
 │   ├── chemfix_transformer_qm9.json # ChemFix-Transformer QM9 纯净 8L/d=384 独立从头训练配置（mask=0, noise=0）
 │   ├── demol_paper_pcq_1p5m.json    # DeMol 原论文全量配置（12L / d=768 / ffn_mult=1 / 1.5M steps）
 │   ├── demol_paper_180m.json        # DeMol 100k 控制预算配置（12L / d=768 / ffn_mult=1）
@@ -29,8 +29,8 @@ chem-fix/
 │   │   └── planes.py                # 零 DFT 推理期四类软平面枚举与 BFS 深度序手术计划构建器
 │   ├── data/                        # 数据转换、官方/Scaffold 划分、离线校验、盆地校准与数据加载器
 │   │   ├── cache_io.py              # .npy 内存映射读写、GotenNet QM9(seed=1)/M3D(6:2:2)/Scaffold 划分与外部划分加载
-│   │   ├── convert.py               # 多进程流式预处理配对 pairs JSONL(.gz) -> cache + plans + 全 12 靶标转换器
-│   │   ├── smiles_eval.py           # 可选纯 SMILES 官方集（如 OGB valid/test-dev）零丢分子缓存转换工具
+│   │   ├── convert.py               # 多进程流式 pairs JSONL(.gz) -> cache + plans + DeMol 单构象 RDKit 重建与全 12 靶标转换器
+│   │   ├── smiles_eval.py           # 纯 SMILES 官方集单构象 RDKit（对齐 DeMol/Uni-Mol，零 MMFF 多构象筛选）零丢分子缓存转换工具
 │   │   ├── validator.py             # 离线缓存/计划完整性与 SO(3) 执行深度序校验器
 │   │   ├── calibration.py           # 经验 DFT 二面角盆地校准审计与锚点距离-扭转角审计
 │   │   ├── rmd17.py                 # 零 PyTorch 依赖 rMD17 轨迹加载、950/50 划分与合成力场生成器
@@ -81,7 +81,7 @@ chem-fix/
 ## 数据与训练闭环流向
 
 ```text
-pairs JSONL(.gz) (RDKit best-of-16 构象 + 自同构消歧 DFT 面角标签 + gap)
+pairs JSONL(.gz) (配对 RDKit/DFT 面角标签 + gap；M3D 默认以 demol_single 单构象重建，禁用 MMFF 筛选)
         │
         ▼  chemfix convert (chemfix.data.convert)
 *_cache/ (.npy 分子图特征) + *_plans/ (.npy 手术计划)

@@ -65,7 +65,7 @@ QUICK_TEST=1 FULL_SUITE=1 bash scripts/run_main_table.sh
 LIST_ONLY=1 bash scripts/run_main_all_tasks.sh
 bash scripts/run_main_all_tasks.sh
 
-#   2) 主表 II —— Molecule3D (GotenNet Table 2 样式 5 列：外部 3D 基线 DFT 训练 -> RDKit 评测，本文方法 RDKit 训练 + DFT 监督 -> RDKit 评测，70训 + 6零训评 = 76项)：
+#   2) 主表 II —— Molecule3D (GotenNet Table 2 样式 5 列，全面拉齐 DeMol 跑 PCQ 设置：RDKit 单构象评测禁用 MMFF 筛选，外部 3D 基线 DFT 训练 -> RDKit 单构象评测，本文 RDKit 单构象训练 + DFT 监督 -> RDKit 单构象评测，70训 + 6零训评 = 76项)：
 LIST_ONLY=1 bash scripts/run_m3d_rdkit_suite.sh
 MODEL_TIER=full bash scripts/run_m3d_rdkit_suite.sh
 
@@ -140,7 +140,17 @@ FORCE=1 WORKERS=7 bash scripts/complete_dataset_targets.sh
 转换器 `chemfix convert` 会自动检测同目录下的 `qm9_all_targets.npz` / `m3d_all_targets.npz` 并将全部 12 项 / 4 项性质写入 `*_pairs_cache/targets.npy`：
 
 ```bash
-# QM9 使用 --gap-unit ha；PCQ 与 M3D 使用 --gap-unit ev
+# M3D 额外开启 DeMol/PCQ 同款单构象 RDKit 重建（禁用 16选1 MMFF 筛选）并落盘 pos_dft.npy：
+chemfix convert \
+  --pairs data/m3d_pairs/train.jsonl.gz \
+  --cache-out data/m3d_pairs_cache \
+  --plans-out data/m3d_pairs_plans \
+  --gap-unit ev \
+  --split-mode m3d_random \
+  --also-scaffold-split \
+  --save-oracle-pos \
+  --rdkit-conformer-mode demol_single \
+  --workers 16
 chemfix convert \
   --pairs data/qm9_pairs/train.jsonl.gz \
   --cache-out data/qm9_pairs_cache \

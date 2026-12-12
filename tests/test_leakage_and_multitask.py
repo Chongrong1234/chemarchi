@@ -362,6 +362,20 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                 self.assertEqual(rdk_cfg.train.input_geom, "rdkit", msg=rdk_arm)
                 self.assertEqual(rdk_cfg.train.effective_eval_input_geom, "rdkit", msg=rdk_arm)
 
+            # Verify DeMol & ChemFix-Transformer on M3D match DeMol PCQM4Mv2 settings (linear decay, 10% warmup, 4 losses)
+            for tf_arm in ("E0_vanilla_demol_m3d_gap", "E1_chemfix_tf_m3d_scaffold_gap"):
+                tf_cfg = ExperimentConfig.load(os.path.join(tmp, tf_arm, "config.json"))
+                self.assertEqual(tf_cfg.train.lr_schedule, "linear", msg=tf_arm)
+                self.assertEqual(tf_cfg.train.warmup_steps, 30_000, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.train.lr, 2e-4, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.train.min_lr, 0.0, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.train.mask_ratio, 0.15, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.train.coord_noise, 0.1, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.loss.w_prop, 1.0, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.loss.w_mask, 1.0, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.loss.w_coord, 1.0, msg=tf_arm)
+                self.assertAlmostEqual(tf_cfg.loss.w_bond, 1.0, msg=tf_arm)
+
             proc_qm9 = subprocess.run(
                 ["bash", os.path.join(root, "scripts", "run_qm9_native_suite.sh")],
                 cwd=root,
@@ -445,10 +459,11 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             self.assertIn("主表 II：Molecule3D 主实验表（GotenNet Table 2 样式", m3d_md)
             self.assertIn("理论上限分隔线：以上测试期使用了 DFT Oracle（不参与主表对比）", m3d_md)
             self.assertIn("PaiNN (DFT-Train, RDKit-Eval R=0)", m3d_md)
-            self.assertIn("DFT 训练 → RDKit 16选1 MMFF 评测", m3d_md)
+            self.assertIn("DFT 训练 → RDKit 单构象评测 (对齐 DeMol/PCQ，无 MMFF 筛选)", m3d_md)
             self.assertIn("**ChemFix-GNN (R=3, Ours)**", m3d_md)
             self.assertIn("**ChemFix-Transformer (R=3, Ours)**", m3d_md)
-            self.assertIn("RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测", m3d_md)
+            self.assertIn("RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象闭环精修评测", m3d_md)
+            self.assertNotIn("16选1 MMFF", m3d_md)
             self.assertIn("0.0133", m3d_md)  # exact GotenNet `std.` on (0.0140, 0.0160, 0.0165, 0.0240)
             with open(rep["per_dataset_tables"]["qm9"], encoding="utf-8") as fh:
                 qm9_md = fh.read()
@@ -496,6 +511,79 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                 for grp in (ds_rdk, ds_dft_to_rdk, ds_oracle):
                     for d in grp.values():
                         d.close()
+
+    def test_demol_pcq_parity_and_single_conformer_rdkit_protocol(self) -> None:
+        import gzip
+
+        from test_data_pipeline import _make_pentane_record
+        from chemfix.data import VALID_RDKIT_CONFORMER_MODES, convert_pairs_to_cache
+
+        root = _repo_root()
+        pcq_cfg = ExperimentConfig.load(os.path.join(root, "configs", "chemfix_transformer_pcq.json"))
+        m3d_cfg = ExperimentConfig.load(os.path.join(root, "configs", "chemfix_transformer_m3d.json"))
+
+        # M3D Transformer / DeMol config must align 1:1 with DeMol PCQM4Mv2 recipe
+        self.assertEqual(m3d_cfg.train.lr_schedule, pcq_cfg.train.lr_schedule)
+        self.assertAlmostEqual(
+            m3d_cfg.train.warmup_steps / m3d_cfg.train.total_steps,
+            pcq_cfg.train.warmup_steps / pcq_cfg.train.total_steps,
+        )
+        self.assertAlmostEqual(m3d_cfg.train.lr, pcq_cfg.train.lr)
+        self.assertAlmostEqual(m3d_cfg.train.min_lr, pcq_cfg.train.min_lr)
+        self.assertAlmostEqual(m3d_cfg.train.mask_ratio, pcq_cfg.train.mask_ratio)
+        self.assertAlmostEqual(m3d_cfg.train.coord_noise, pcq_cfg.train.coord_noise)
+        self.assertAlmostEqual(m3d_cfg.loss.w_mask, pcq_cfg.loss.w_mask)
+        self.assertAlmostEqual(m3d_cfg.loss.w_coord, pcq_cfg.loss.w_coord)
+        self.assertAlmostEqual(m3d_cfg.loss.w_bond, pcq_cfg.loss.w_bond)
+        self.assertEqual(m3d_cfg.train.eval_input_geom, "rdkit")
+
+        # CLI defaults must forbid multi-conformer MMFF energy screening
+        parser = build_parser()
+        ssp_args = parser.parse_args(
+            ["prepare-smiles-split", "--input", "in.csv", "--cache-out", "c", "--plans-out", "p"]
+        )
+        self.assertEqual(ssp_args.num_confs, 1)
+        self.assertEqual(ssp_args.conformer_mode, "demol_single")
+
+        self.assertEqual(VALID_RDKIT_CONFORMER_MODES, ("recorded", "demol_single", "etkdg_single"))
+        conv_args = parser.parse_args(
+            [
+                "convert",
+                "--pairs",
+                "pairs.jsonl.gz",
+                "--cache-out",
+                "c",
+                "--plans-out",
+                "p",
+                "--gap-unit",
+                "ev",
+                "--rdkit-conformer-mode",
+                "demol_single",
+            ]
+        )
+        self.assertEqual(conv_args.rdkit_conformer_mode, "demol_single")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pairs_gz = os.path.join(tmp, "m3d_sample.jsonl.gz")
+            c_dir = os.path.join(tmp, "cache")
+            p_dir = os.path.join(tmp, "plans")
+            st_path = os.path.join(tmp, "stats.json")
+            with gzip.open(pairs_gz, "wt", encoding="utf-8") as fh:
+                for i in range(5):
+                    fh.write(json.dumps(_make_pentane_record(i, 4.2 + 0.1 * i)) + "\n")
+            stats = convert_pairs_to_cache(
+                pairs_gz,
+                c_dir,
+                p_dir,
+                gap_unit="ev",
+                save_oracle_pos=True,
+                rdkit_conformer_mode="demol_single",
+                stats_out=st_path,
+                allow_no_rdkit=True,
+                verbose=False,
+            )
+            self.assertEqual(stats["rdkit_conformer_mode"], "demol_single")
+            self.assertTrue(os.path.isfile(os.path.join(c_dir, "pos_dft.npy")))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from .calibration import (
     calibrate_basins_from_plans,
 )
 from .convert import (
+    VALID_RDKIT_CONFORMER_MODES,
     backfill_cache_targets,
     build_plan_from_record,
     convert_pairs_to_cache,
@@ -45,7 +46,12 @@ from .rmd17 import (
     load_rmd17_npz,
     write_synthetic_rmd17_npz,
 )
-from .smiles_eval import convert_smiles_split_to_cache, generate_rdkit_best_of_k_conformer
+from .smiles_eval import (
+    convert_smiles_split_to_cache,
+    embed_demol_single_rdkit_conformer_on_mol,
+    generate_rdkit_best_of_k_conformer,
+    generate_rdkit_demol_conformer,
+)
 from .validator import ValidationReport, validate_pairs_cache
 
 if TYPE_CHECKING:
@@ -65,6 +71,7 @@ __all__ = [
     "PairsDataset",
     "RMD17Bundle",
     "RMD17_MOLECULES",
+    "VALID_RDKIT_CONFORMER_MODES",
     "ValidationReport",
     "audit_anchor_distance_vs_tau",
     "audit_cache_leakage",
@@ -85,7 +92,9 @@ __all__ = [
     "convert_smiles_split_to_cache",
     "cycling_loader",
     "disambiguate_multishard_indices",
+    "embed_demol_single_rdkit_conformer_on_mol",
     "generate_rdkit_best_of_k_conformer",
+    "generate_rdkit_demol_conformer",
     "load_cache_arrays",
     "load_external_split",
     "load_plan_arrays",

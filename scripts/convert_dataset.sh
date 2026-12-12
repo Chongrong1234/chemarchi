@@ -34,7 +34,7 @@ else
   case "${DATASET_NAME}" in
     *qm9*) SPLIT_FLAGS+=( --split-mode qm9 ) ;;
     *pcq*) SPLIT_FLAGS+=( --split-mode pcq ) ;;
-    *m3d*) SPLIT_FLAGS+=( --split-mode m3d_random --also-scaffold-split ) ;;
+    *m3d*) SPLIT_FLAGS+=( --split-mode m3d_random --also-scaffold-split --save-oracle-pos --rdkit-conformer-mode "${M3D_RDKIT_CONFORMER_MODE:-demol_single}" ) ;;
     *)     SPLIT_FLAGS+=( --split-mode auto ) ;;
   esac
 fi
