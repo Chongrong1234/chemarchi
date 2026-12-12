@@ -18,7 +18,8 @@ Verifies all 5 ICML anti-leakage gates before training or RDKit-only evaluation:
       with 0.00% cross-dataset label leakage.
   Gate L5 — Strict DFT-Free Evaluation Guard:
       Checks converted caches and flags any ``pos_dft.npy`` presence so evaluation runs
-      strictly on RDKit 16-choose-1 MMFF conformers unless explicitly invoking Oracle mode.
+      strictly on DeMol-aligned single-conformer RDKit inputs (num_confs=1, zero MMFF screening)
+      unless explicitly invoking Oracle mode.
 """
 
 from __future__ import annotations

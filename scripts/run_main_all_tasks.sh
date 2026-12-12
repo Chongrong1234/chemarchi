@@ -115,7 +115,7 @@ if [[ "${BUDGET_PROFILE}" == "paper" ]]; then
   QM9_GNN_STEPS=500000
   QM9_GNN_WARMUP=10000
   QM9_TF_STEPS=300000
-  QM9_TF_WARMUP=15000
+  QM9_TF_WARMUP=30000
 else
   PCQ_TF_STEPS=100000
   PCQ_TF_WARMUP=10000
@@ -205,6 +205,7 @@ run_single_task_main() {
     --target "${target}" \
     --split-variant "${split_var}" \
     --input-geom rdkit \
+    --eval-input-geom rdkit \
     --out-dir "${out_dir}" \
     --suite-role main \
     --suite-dataset "${ds_tag}" \

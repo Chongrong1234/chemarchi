@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # One-click paired-conformation dataset download, shard merging, binary cache conversion, and validation.
 #
-# Operates on paired (RDKit <-> DFT) JSONL(.gz) datasets:
-#   - qm9_pairs : Hartree -> meV, GotenNet/TorchMD-NET official 110k/10k/10.8k (seed=1, key-aligned) split
+# Operates on paired (RDKit <-> DFT) JSONL(.gz) datasets, unifying ALL three benchmarks onto
+# DeMol (ICLR 2026) PCQM4Mv2 single-conformer RDKit protocol (`--rdkit-conformer-mode demol_single`,
+# `seed=42, num_confs=1`, ZERO multi-conformer MMFF energy screening) and materializing `pos_dft.npy`
+# for DFT-train -> single-conformer RDKit-eval baselines:
 #   - pcq_pairs : eV -> meV, 73,257 paired val holdout (or pcq_official 100% 3,378,606 train)
-#   - m3d_pairs : 7 shards, eV -> meV, official Molecule3D 60%/20%/20% (6:2:2) Random + Bemis-Murcko Scaffold splits;
-#                 regenerates DeMol-aligned single-conformer RDKit coordinates (`--rdkit-conformer-mode demol_single`,
-#                 num_confs=1, ZERO MMFF energy conformer screening) and materializes `pos_dft.npy` for DFT-train baselines.
+#   - m3d_pairs : 7 shards, eV -> meV, official Molecule3D 60%/20%/20% (6:2:2) Random + Bemis-Murcko Scaffold splits
+#   - qm9_pairs : Hartree -> meV, GotenNet/TorchMD-NET official 110k/10k/10.8k (seed=1, key-aligned) split
 #
 # Environment variables:
 #   DATA_ROOT        Root directory for raw pairs and converted caches (default: data)
@@ -18,9 +19,11 @@
 #   M3D_SPLIT_MODE   M3D split protocol: m3d_random | record | file (default: m3d_random)
 #   QM9_SPLIT_FILE   Optional official GotenNet splits.npz / .json path for QM9
 #   M3D_SPLIT_FILE   Optional official Molecule3D random_split_inds.json path
-#   SAVE_ORACLE_POS          1 to materialize pos_dft.npy on disk (default: 0; M3D defaults to M3D_SAVE_ORACLE_POS=1)
-#   M3D_RDKIT_CONFORMER_MODE M3D RDKit conformer mode: demol_single (default, DeMol/PCQ single-conformer, no MMFF screening) | etkdg_single | recorded
-#   RDKIT_CONFORMER_MODE     Optional global override of --rdkit-conformer-mode across all datasets
+#   SAVE_ORACLE_POS          1 to materialize pos_dft.npy on disk across all datasets (default: 1)
+#   RDKIT_CONFORMER_MODE     Unified RDKit conformer mode across PCQ/M3D/QM9: demol_single (default, DeMol/PCQ single-conformer, no MMFF screening) | etkdg_single | recorded
+#   PCQ_RDKIT_CONFORMER_MODE Optional PCQ override of RDKIT_CONFORMER_MODE (default: inherits RDKIT_CONFORMER_MODE)
+#   M3D_RDKIT_CONFORMER_MODE Optional M3D override of RDKIT_CONFORMER_MODE (default: inherits RDKIT_CONFORMER_MODE)
+#   QM9_RDKIT_CONFORMER_MODE Optional QM9 override of RDKIT_CONFORMER_MODE (default: inherits RDKIT_CONFORMER_MODE)
 #   AUTO_DOWNLOAD    1 to auto-download missing raw files via modelscope CLI (default: 1)
 #   FORCE_RECONVERT  1 to overwrite existing converted caches/plans (default: 0)
 #   ALLOW_NO_RDKIT   1 to allow pure-NumPy fallback when RDKit is absent (default: 0)
@@ -40,10 +43,14 @@ PCQ_SPLIT_MODE="${PCQ_SPLIT_MODE:-pcq}"
 M3D_SPLIT_MODE="${M3D_SPLIT_MODE:-m3d_random}"
 QM9_SPLIT_FILE="${QM9_SPLIT_FILE:-}"
 M3D_SPLIT_FILE="${M3D_SPLIT_FILE:-}"
-SAVE_ORACLE_POS="${SAVE_ORACLE_POS:-0}"
-M3D_SAVE_ORACLE_POS="${M3D_SAVE_ORACLE_POS:-1}"
-M3D_RDKIT_CONFORMER_MODE="${M3D_RDKIT_CONFORMER_MODE:-demol_single}"
-RDKIT_CONFORMER_MODE="${RDKIT_CONFORMER_MODE:-}"
+SAVE_ORACLE_POS="${SAVE_ORACLE_POS:-1}"
+PCQ_SAVE_ORACLE_POS="${PCQ_SAVE_ORACLE_POS:-${SAVE_ORACLE_POS}}"
+M3D_SAVE_ORACLE_POS="${M3D_SAVE_ORACLE_POS:-${SAVE_ORACLE_POS}}"
+QM9_SAVE_ORACLE_POS="${QM9_SAVE_ORACLE_POS:-${SAVE_ORACLE_POS}}"
+RDKIT_CONFORMER_MODE="${RDKIT_CONFORMER_MODE:-demol_single}"
+PCQ_RDKIT_CONFORMER_MODE="${PCQ_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE}}"
+M3D_RDKIT_CONFORMER_MODE="${M3D_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE}}"
+QM9_RDKIT_CONFORMER_MODE="${QM9_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE}}"
 AUTO_DOWNLOAD="${AUTO_DOWNLOAD:-1}"
 FORCE_RECONVERT="${FORCE_RECONVERT:-0}"
 ALLOW_NO_RDKIT="${ALLOW_NO_RDKIT:-0}"
@@ -111,15 +118,15 @@ prepare_single_dataset() {
   local cache_dir="${DATA_ROOT}/${ds}_pairs_cache"
   local plans_dir="${DATA_ROOT}/${ds}_pairs_plans"
 
-  local eff_conf_mode="recorded"
-  if [[ -n "${RDKIT_CONFORMER_MODE}" ]]; then
-    eff_conf_mode="${RDKIT_CONFORMER_MODE}"
-  elif [[ "${ds}" == "m3d" ]]; then
-    eff_conf_mode="${M3D_RDKIT_CONFORMER_MODE}"
-  fi
+  local eff_conf_mode="${RDKIT_CONFORMER_MODE}"
+  case "${ds}" in
+    pcq) eff_conf_mode="${PCQ_RDKIT_CONFORMER_MODE}" ;;
+    m3d) eff_conf_mode="${M3D_RDKIT_CONFORMER_MODE}" ;;
+    qm9) eff_conf_mode="${QM9_RDKIT_CONFORMER_MODE}" ;;
+  esac
 
   local need_oracle="0"
-  if [[ "${SAVE_ORACLE_POS}" == "1" || ( "${ds}" == "m3d" && "${M3D_SAVE_ORACLE_POS}" == "1" ) ]]; then
+  if [[ ( "${ds}" == "pcq" && "${PCQ_SAVE_ORACLE_POS}" == "1" ) || ( "${ds}" == "m3d" && "${M3D_SAVE_ORACLE_POS}" == "1" ) || ( "${ds}" == "qm9" && "${QM9_SAVE_ORACLE_POS}" == "1" ) ]]; then
     need_oracle="1"
   fi
 

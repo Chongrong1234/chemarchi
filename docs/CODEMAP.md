@@ -11,7 +11,7 @@ chem-fix/
 │   ├── chemfix_gnn_qm9.json         # ChemFix-GNN QM9 全 12 性质独立从头训练配置
 │   ├── chemfix_transformer_pcq.json # ChemFix-Transformer (Transformer 构象修复框架) PCQM4Mv2 1.5M 独立从头训练配置
 │   ├── chemfix_transformer_m3d.json # ChemFix-Transformer Molecule3D 独立从头训练配置（对齐 DeMol PCQ 线性衰减/10% warmup/四项损失）
-│   ├── chemfix_transformer_qm9.json # ChemFix-Transformer QM9 纯净 8L/d=384 独立从头训练配置（mask=0, noise=0）
+│   ├── chemfix_transformer_qm9.json # ChemFix-Transformer QM9 纯净 8L/d=384 独立从头训练配置（线性衰减/10% warmup，mask=0, noise=0）
 │   ├── demol_paper_pcq_1p5m.json    # DeMol 原论文全量配置（12L / d=768 / ffn_mult=1 / 1.5M steps）
 │   ├── demol_paper_180m.json        # DeMol 100k 控制预算配置（12L / d=768 / ffn_mult=1）
 │   ├── demol_12L_d768.json          # DeMol 扩展高容量配置（12L / d=768 / ffn_mult=4）
@@ -64,8 +64,8 @@ chem-fix/
 │   ├── audit_zero_leakage.sh        # 一键数据集零泄漏与跨库去污掩码审计脚本
 │   ├── audit_zero_leakage.py        # 原始 JSONL / 转换缓存防泄漏与跨库重叠审计器
 │   ├── run_main_all_tasks.sh        # 双构象修复框架全数据集独立从头训练 + 18 项零训练内部消融一键调度（零跨数据集微调）
-│   ├── run_m3d_rdkit_suite.sh       # 主表 II：Molecule3D GotenNet Table 2 样式 5 列套件（外部基线 DFT训->RDKit评，本文 RDKit训+DFT监督->RDKit评）
-│   ├── run_qm9_native_suite.sh      # 主表 III：QM9 全 12 项性质 100% 独立原生从头训练 RDKit 评测套件（零跨库微调）
+│   ├── run_m3d_rdkit_suite.sh       # 主表 II：Molecule3D GotenNet Table 2 样式 5 列套件（单构象无 MMFF 筛选：外部基线 DFT训->RDKit评，本文 RDKit训+DFT监督->RDKit评）
+│   ├── run_qm9_native_suite.sh      # 主表 III：QM9 全 12 项性质 100% 独立原生套件（与 M3D 同款单构象无 MMFF 筛选：外部基线 DFT训->RDKit评，本文 RDKit训+DFT监督->RDKit评，零微调）
 │   ├── run_main_table.sh            # 对标 DeMol/GotenNet 三表实验矩阵调度（支持 DDP、分卡并发与断点续训）
 │   ├── run_internal_ablations.sh    # 18 项零训练成本模块内部消融与轮数收敛扫描套件
 │   ├── eval_opensource_ckpts.py     # 开源 3D 模型权重统一 RDKit 构象零泄漏评测适配器
@@ -81,7 +81,7 @@ chem-fix/
 ## 数据与训练闭环流向
 
 ```text
-pairs JSONL(.gz) (配对 RDKit/DFT 面角标签 + gap；M3D 默认以 demol_single 单构象重建，禁用 MMFF 筛选)
+pairs JSONL(.gz) (配对 RDKit/DFT 面角标签 + gap；PCQ/M3D/QM9 全数据集默认以 demol_single 单构象重建，禁用 MMFF 筛选)
         │
         ▼  chemfix convert (chemfix.data.convert)
 *_cache/ (.npy 分子图特征) + *_plans/ (.npy 手术计划)

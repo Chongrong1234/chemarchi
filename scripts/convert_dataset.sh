@@ -32,10 +32,10 @@ if [[ -n "${SPLIT_MODE:-}" ]]; then
   SPLIT_FLAGS+=( --split-mode "${SPLIT_MODE}" )
 else
   case "${DATASET_NAME}" in
-    *qm9*) SPLIT_FLAGS+=( --split-mode qm9 ) ;;
-    *pcq*) SPLIT_FLAGS+=( --split-mode pcq ) ;;
-    *m3d*) SPLIT_FLAGS+=( --split-mode m3d_random --also-scaffold-split --save-oracle-pos --rdkit-conformer-mode "${M3D_RDKIT_CONFORMER_MODE:-demol_single}" ) ;;
-    *)     SPLIT_FLAGS+=( --split-mode auto ) ;;
+    *qm9*) SPLIT_FLAGS+=( --split-mode qm9_goten --save-oracle-pos --rdkit-conformer-mode "${QM9_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE:-demol_single}}" ) ;;
+    *pcq*) SPLIT_FLAGS+=( --split-mode pcq --save-oracle-pos --rdkit-conformer-mode "${PCQ_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE:-demol_single}}" ) ;;
+    *m3d*) SPLIT_FLAGS+=( --split-mode m3d_random --also-scaffold-split --save-oracle-pos --rdkit-conformer-mode "${M3D_RDKIT_CONFORMER_MODE:-${RDKIT_CONFORMER_MODE:-demol_single}}" ) ;;
+    *)     SPLIT_FLAGS+=( --split-mode auto --rdkit-conformer-mode "${RDKIT_CONFORMER_MODE:-demol_single}" ) ;;
   esac
 fi
 

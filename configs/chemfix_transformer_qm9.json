@@ -7,10 +7,10 @@
     "eps": 1e-08,
     "grad_clip": 5.0,
     "total_steps": 300000,
-    "warmup_steps": 10000,
-    "min_lr_ratio": 0.001,
-    "min_lr": 1e-07,
-    "lr_schedule": "cosine",
+    "warmup_steps": 30000,
+    "min_lr_ratio": 0.0,
+    "min_lr": 0.0,
+    "lr_schedule": "linear",
     "standardize_targets": true,
     "batch_size": 64,
     "accum_steps": 1,
@@ -26,7 +26,8 @@
     "eval_every": 2000,
     "save_every": 10000,
     "split_variant": "default",
-    "input_geom": "rdkit"
+    "input_geom": "rdkit",
+    "eval_input_geom": "rdkit"
   },
   "refine": {
     "enabled": true,
@@ -66,7 +67,7 @@
     "n_heads": 8,
     "n_kernels": 64,
     "ffn_mult": 2,
-    "dropout_attn": 0.05,
+    "dropout_attn": 0.1,
     "pre_ln": true,
     "tors_dual_channel": true,
     "bond_ic_feats": true,

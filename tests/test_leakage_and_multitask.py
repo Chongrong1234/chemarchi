@@ -395,6 +395,23 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E3_chemfix_gnn_qm9_r2", "config.json")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E1_chemfix_tf_qm9_gap", "config.json")))
 
+            # Verify Main Table III (QM9) matches Main Table II (M3D) protocol 1:1:
+            # external 3D baselines train on DFT & eval on single-conformer RDKit;
+            # 2D gin_vn & our dual frameworks train on RDKit (+DFT supervision) & eval on RDKit!
+            for qm9_ext_arm in ("E0_painn_qm9_mu", "E0_visnet_qm9_gap", "E0_vanilla_goten_qm9_gap", "E0_vanilla_demol_qm9_gap"):
+                q_ext_cfg = ExperimentConfig.load(os.path.join(tmp, qm9_ext_arm, "config.json"))
+                self.assertEqual(q_ext_cfg.train.input_geom, "dft", msg=qm9_ext_arm)
+                self.assertEqual(q_ext_cfg.train.eval_input_geom, "rdkit", msg=qm9_ext_arm)
+                self.assertEqual(q_ext_cfg.train.effective_eval_input_geom, "rdkit", msg=qm9_ext_arm)
+            for qm9_rdk_arm in ("E0_gin_vn_qm9_gap", "E3_chemfix_gnn_qm9_r2", "E1_chemfix_tf_qm9_gap"):
+                q_rdk_cfg = ExperimentConfig.load(os.path.join(tmp, qm9_rdk_arm, "config.json"))
+                self.assertEqual(q_rdk_cfg.train.input_geom, "rdkit", msg=qm9_rdk_arm)
+                self.assertEqual(q_rdk_cfg.train.effective_eval_input_geom, "rdkit", msg=qm9_rdk_arm)
+            for qm9_tf_arm in ("E0_vanilla_demol_qm9_gap", "E1_chemfix_tf_qm9_gap"):
+                q_tf_cfg = ExperimentConfig.load(os.path.join(tmp, qm9_tf_arm, "config.json"))
+                self.assertEqual(q_tf_cfg.train.lr_schedule, "linear", msg=qm9_tf_arm)
+                self.assertEqual(q_tf_cfg.train.warmup_steps, 30_000, msg=qm9_tf_arm)
+
             # 3. Simulate completed M3D 5-column runs (external PaiNN: DFT-train -> RDKit-eval;
             # ours: RDKit-train + DFT supervision -> RDKit-eval) and check table2_molecule3d.md!
             from chemfix.reporting import summarize_experiment_suite
@@ -451,9 +468,41 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                         fh,
                     )
 
+            # Also simulate completed QM9 runs (DFT-train -> RDKit-eval external baseline + our dual frameworks)
+            for tr, role, nr, pfx, tr_geom, g_val in (
+                ("painn", "vanilla_baseline", 0, "E0", "dft", 54.0),
+                ("chemfix_gnn", "main", 3, "E3", "rdkit", 27.5),
+                ("chemfix_transformer", "main", 3, "E1", "rdkit", 29.0),
+            ):
+                qdir = os.path.join(tmp, f"{pfx}_{tr}_qm9_gap")
+                os.makedirs(qdir, exist_ok=True)
+                cq = build_preset_config(tr, "smoke")
+                cq.train.input_geom = tr_geom
+                cq.train.eval_input_geom = "rdkit"
+                cq.refine.enabled = nr > 0
+                cq.refine.n_rounds = nr
+                plq = cq.to_dict()
+                plq["suite_meta"] = {"role": role, "dataset": "qm9"}
+                with open(os.path.join(qdir, "config.json"), "w", encoding="utf-8") as fh:
+                    json.dump(plq, fh)
+                with open(os.path.join(qdir, "final_metrics.json"), "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {
+                            "steps": 300000,
+                            "input_geom": "rdkit",
+                            "train_input_geom": tr_geom,
+                            "eval_input_geom": "rdkit",
+                            "splits": {"test": {"n": 1000, "loss": 0.1, "mae": {"gap": g_val}, "tau_err_deg_by_type": {"all": 16.0}}},
+                        },
+                        fh,
+                    )
+
             rep = summarize_experiment_suite(tmp)
             for key_ds in ("pcq", "m3d", "qm9"):
                 self.assertTrue(os.path.isfile(rep["per_dataset_tables"][key_ds]))
+            with open(rep["per_dataset_tables"]["pcq"], encoding="utf-8") as fh:
+                pcq_md = fh.read()
+            self.assertNotIn("16选1 MMFF", pcq_md)
             with open(rep["per_dataset_tables"]["m3d"], encoding="utf-8") as fh:
                 m3d_md = fh.read()
             self.assertIn("主表 II：Molecule3D 主实验表（GotenNet Table 2 样式", m3d_md)
@@ -467,7 +516,14 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             self.assertIn("0.0133", m3d_md)  # exact GotenNet `std.` on (0.0140, 0.0160, 0.0165, 0.0240)
             with open(rep["per_dataset_tables"]["qm9"], encoding="utf-8") as fh:
                 qm9_md = fh.read()
-            self.assertIn("100% 原生模型从头训练验证，零微调", qm9_md)
+            self.assertIn("100% 原生模型从头训练验证 · 零微调 · 允许训练集 DFT · 评测期严禁给 DFT", qm9_md)
+            self.assertIn("理论上限分隔线：以上测试期使用了 DFT Oracle（不参与主表对比）", qm9_md)
+            self.assertIn("PaiNN (DFT-Train, RDKit-Eval R=0)", qm9_md)
+            self.assertIn("DFT 训练 → RDKit 单构象评测 (对齐 DeMol/PCQ，无 MMFF 筛选)", qm9_md)
+            self.assertIn("**ChemFix-GNN (R=3, Ours)**", qm9_md)
+            self.assertIn("**ChemFix-Transformer (R=3, Ours)**", qm9_md)
+            self.assertIn("RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象闭环精修评测", qm9_md)
+            self.assertNotIn("16选1 MMFF", qm9_md)
             self.assertNotIn("GraphMVP", qm9_md)
             self.assertNotIn("3D-MGP", qm9_md)
 
@@ -557,11 +613,18 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                 "p",
                 "--gap-unit",
                 "ev",
-                "--rdkit-conformer-mode",
-                "demol_single",
             ]
         )
         self.assertEqual(conv_args.rdkit_conformer_mode, "demol_single")
+
+        # All 6 framework configs and all 5 experiment manifests must forbid MMFF best-of-16 screening
+        for fw in ("gnn", "transformer"):
+            for ds in ("pcq", "m3d", "qm9"):
+                c_ds = ExperimentConfig.load(os.path.join(root, "configs", f"chemfix_{fw}_{ds}.json"))
+                self.assertEqual(c_ds.train.eval_input_geom, "rdkit", msg=f"chemfix_{fw}_{ds}.json")
+        for mode_name in ("default", "main_all_tasks", "m3d_rdkit_main", "qm9_native_main", "gap_rdkit_sota"):
+            m_res = build_experiment_manifest(suite_mode=mode_name, budget_profile="paper")
+            self.assertNotIn("16选1 MMFF", m_res["markdown"], msg=mode_name)
 
         with tempfile.TemporaryDirectory() as tmp:
             pairs_gz = os.path.join(tmp, "m3d_sample.jsonl.gz")

@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
-# Main Table III: QM9 12-Property Pure Native From-Scratch RDKit Benchmark Runner (Zero Fine-Tuning).
+# Main Table III: QM9 12-Property Pure Native From-Scratch RDKit Benchmark Runner (Zero Fine-Tuning, Zero Test-Time DFT).
 #
-# Strictly verifies NATIVE FROM-SCRATCH model & conformation refinement effectiveness on QM9:
-#   - ZERO pretrain-then-finetune experiments (no PCQ->QM9 transfer, no Uni-Mol/Uni-Mol2 fine-tuning,
-#     no SSL/pretrain checkpoints).
-#   - Every baseline and both of our conformation refinement frameworks (`ChemFix-GNN` and
-#     `ChemFix-Transformer`) are trained 100% natively from scratch on QM9's GotenNet zero-leakage
-#     split (130,831 clean GDB-9 molecules, seed=1, 3,054 uncharacterized molecules excluded)
-#     using strictly RDKit 16-choose-1 MMFF conformers.
+# Protocol (100% Aligned with Molecule3D Main Table II & DeMol/PCQ Single-Conformer RDKit Eval — Zero MMFF Screening):
+#   - Zero Cross-Dataset Fine-Tuning:
+#       ZERO pretrain-then-finetune experiments (no PCQ->QM9 transfer, no Uni-Mol/Uni-Mol2 fine-tuning,
+#       no SSL/pretrain checkpoints). Every model is trained 100% natively from scratch on QM9's
+#       GotenNet zero-leakage split (130,831 clean GDB-9 molecules, seed=1, 3,054 uncharacterized excluded).
+#   - RDKit Conformer Protocol:
+#       Single deterministic RDKit conformer (`--rdkit-conformer-mode demol_single`, `num_confs=1`:
+#       `EmbedMolecule(seed=42)` + single-conformer local relaxation, ZERO multi-conformer MMFF energy
+#       screening/selection).
+#   - External 3D Baselines (`schnet..visnet`, `goten_r0` + 0-train `goten_ens4`, `demol_r0`):
+#       Trained on QM9 official DFT equilibrium geometries (`--input-geom dft`), validated (checkpoint
+#       selection) and tested strictly on DeMol-aligned single-conformer RDKit geometries
+#       (`--eval-input-geom rdkit`, zero test-time DFT!).
+#   - 2D Baseline (`gin_vn`):
+#       Uses 2D molecular topology only (`--input-geom rdkit --eval-input-geom rdkit`).
+#   - Our Dual Conformation Refinement Frameworks (`chemfix_gnn`, `chemfix_transformer`, R=3):
+#       Trained on single-conformer RDKit inputs (`--input-geom rdkit`, zero MMFF screening) using
+#       training-set DFT plane/basin labels as closed-loop geometric supervision, and evaluated strictly
+#       on single-conformer RDKit inputs (`--eval-input-geom rdkit`).
 #
 # Supported method tokens in `MODELS`:
-#   - Tier 0 (0-Train DFT->RDKit Conformational Tax Probe): `goten_hf_probe`
+#   - Tier 0 (0-Train Official HF DFT->RDKit Conformational Tax Probe): `goten_hf_probe`
 #   - Tier A (Native Scratch 2D Topology Baseline): `gin_vn`
-#   - Tier B (Native Scratch 3D Invariant & Equivariant Baselines on RDKit):
+#   - Tier B (External 3D Invariant & Equivariant Baselines: QM9 DFT-Train -> RDKit-Eval):
 #       `schnet`, `dimenetpp`, `spherenet`, `comenet`, `painn`, `et`, `leftnet`,
 #       `tensornet`, `visnet`, `goten_r0` (+ 0-train `goten_ens4`), `demol_r0`
-#   - Tier C (Our Dual Conformation Refinement Frameworks, 100% Native From-Scratch):
+#   - Tier C (Our Dual Conformation Refinement Frameworks: RDKit-Train + DFT-Supervision -> RDKit-Eval):
 #       `chemfix_gnn` (Graph-Network Conformation Refinement Framework),
 #       `chemfix_transformer` (Transformer Conformation Refinement Framework)
 #
@@ -115,7 +127,7 @@ if [[ "${BUDGET_PROFILE}" == "paper" ]]; then
   QM9_GNN_STEPS=500000
   QM9_GNN_WARMUP=10000
   QM9_TF_STEPS=300000
-  QM9_TF_WARMUP=15000
+  QM9_TF_WARMUP=30000
 else
   QM9_GNN_STEPS=40000
   QM9_GNN_WARMUP=4000
@@ -194,7 +206,12 @@ run_external_qm9_task() {
     extra_flags+=( --resume "${out_dir}/last.pt" )
   fi
 
-  echo "== [QM9 Native Scratch Baseline | ${track} | target=${tgt}] -> ${out_dir} =="
+  local train_geom="dft"
+  if [[ "${track}" == "gin_vn" ]]; then
+    train_geom="rdkit"
+  fi
+
+  echo "== [QM9 Native Scratch Baseline (${train_geom^^}-Train -> RDKit-Eval) | ${track} | target=${tgt}] -> ${out_dir} =="
   "${LAUNCH[@]}" train \
     --track "${track}" \
     --preset base \
@@ -202,7 +219,8 @@ run_external_qm9_task() {
     --plans "${PLANS_DIR}" \
     --target "${tgt}" \
     --split-variant default \
-    --input-geom rdkit \
+    --input-geom "${train_geom}" \
+    --eval-input-geom rdkit \
     --out-dir "${out_dir}" \
     --suite-role vanilla_baseline \
     --suite-dataset qm9 \
@@ -252,11 +270,13 @@ run_framework_qm9_task() {
   fi
 
   local enabled_str="true"
+  local train_geom="rdkit"
   if (( rounds == 0 )); then
     enabled_str="false"
+    train_geom="dft"
   fi
 
-  echo "== [QM9 Native Scratch ${role} R=${rounds} | ${track} | target=${tgt}] -> ${out_dir} =="
+  echo "== [QM9 Native Scratch ${role} R=${rounds} (${train_geom^^}-Train -> RDKit-Eval) | ${track} | target=${tgt}] -> ${out_dir} =="
   "${LAUNCH[@]}" train \
     --track "${track}" \
     --config "${REPO_ROOT}/${cfg_rel}" \
@@ -264,7 +284,8 @@ run_framework_qm9_task() {
     --plans "${PLANS_DIR}" \
     --target "${tgt}" \
     --split-variant default \
-    --input-geom rdkit \
+    --input-geom "${train_geom}" \
+    --eval-input-geom rdkit \
     --out-dir "${out_dir}" \
     --suite-role "${role}" \
     --suite-dataset qm9 \

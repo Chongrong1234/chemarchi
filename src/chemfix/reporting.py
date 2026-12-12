@@ -139,11 +139,11 @@ M3D_GOTEN_TABLE2_REFERENCES: tuple[dict[str, str], ...] = (
 )
 
 QM9_NATIVE_DFT_ORACLE_REFERENCES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("*SchNet (NeurIPS'17, 原生DFT上限)*", ("0.033", "0.235", "41.0", "34.0", "63.0", "0.073", "1.70", "14.0", "19.0", "14.0", "14.0", "0.033")),
-    ("*DimeNet++ (NeurIPS'20W, 原生DFT上限)*", ("0.030", "0.044", "24.6", "19.5", "32.6", "0.331", "1.21", "6.3", "6.3", "6.5", "7.6", "0.023")),
-    ("*PaiNN (ICML'21, 原生DFT上限)*", ("0.012", "0.045", "27.6", "20.4", "45.7", "0.066", "1.28", "5.9", "5.8", "6.0", "7.4", "0.024")),
-    ("*ET / TorchMD-NET (ICLR'22, 原生DFT上限)*", ("0.011", "0.059", "20.3", "17.5", "36.1", "0.033", "1.84", "6.2", "6.4", "6.2", "7.6", "0.026")),
-    ("*GotenNet (ICLR'25, 原生DFT上限)*", ("0.0108", "0.0376", "14.9", "12.8", "19.8", "0.038", "1.14", "5.5", "5.5", "5.5", "6.6", "0.0203")),
+    ("*SchNet (NeurIPS'17, DFT-Oracle 理论上限)*", ("0.033", "0.235", "41.0", "34.0", "63.0", "0.073", "1.70", "14.0", "19.0", "14.0", "14.0", "0.033")),
+    ("*DimeNet++ (NeurIPS'20W, DFT-Oracle 理论上限)*", ("0.030", "0.044", "24.6", "19.5", "32.6", "0.331", "1.21", "6.3", "6.3", "6.5", "7.6", "0.023")),
+    ("*PaiNN (ICML'21, DFT-Oracle 理论上限)*", ("0.012", "0.045", "27.6", "20.4", "45.7", "0.066", "1.28", "5.9", "5.8", "6.0", "7.4", "0.024")),
+    ("*ET / TorchMD-NET (ICLR'22, DFT-Oracle 理论上限)*", ("0.011", "0.059", "20.3", "17.5", "36.1", "0.033", "1.84", "6.2", "6.4", "6.2", "7.6", "0.026")),
+    ("*GotenNet (ICLR'25, DFT-Oracle 理论上限)*", ("0.0108", "0.0376", "14.9", "12.8", "19.8", "0.038", "1.14", "5.5", "5.5", "5.5", "6.6", "0.0203")),
 )
 
 # Published literature reference baselines for direct protocol & unit parity checking
@@ -1439,7 +1439,7 @@ def build_experiment_manifest(
                     tr,
                     ds,
                     "vanilla_baseline",
-                    "RDKit 16选1 MMFF",
+                    "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                     "0 (Paper)",
                     steps,
                     cfg_name,
@@ -1452,7 +1452,7 @@ def build_experiment_manifest(
                     tr,
                     ds,
                     "baseline",
-                    "RDKit 16选1 MMFF",
+                    "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                     "0 (+IC)",
                     steps,
                     cfg_name,
@@ -1478,7 +1478,7 @@ def build_experiment_manifest(
                 tr,
                 ds,
                 "main",
-                "RDKit 16选1 MMFF",
+                "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                 "3 (ChemFix)",
                 steps,
                 cfg_name,
@@ -1507,7 +1507,7 @@ def build_experiment_manifest(
                 tr,
                 ds,
                 "ablation",
-                "RDKit 16选1 MMFF",
+                "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                 r_tag,
                 ab_steps,
                 ab_cfg,
@@ -1530,7 +1530,7 @@ def build_experiment_manifest(
                 tr,
                 ds,
                 "hyperparam",
-                "RDKit 16选1 MMFF",
+                "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                 f"R={r_val} ({r_val + 1}×前向)",
                 hp_steps,
                 hp_cfg,
@@ -1551,7 +1551,7 @@ def build_experiment_manifest(
                 "goten",
                 "qm9",
                 "vanilla_baseline",
-                "RDKit 16选1 MMFF",
+                "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                 "0 (Paper)",
                 q_steps,
                 q_cfg,
@@ -1563,7 +1563,7 @@ def build_experiment_manifest(
                 "goten",
                 "qm9",
                 "main",
-                "RDKit 16选1 MMFF",
+                "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)",
                 "3 (ChemFix)",
                 q_steps,
                 q_cfg,
@@ -1700,11 +1700,7 @@ def _build_main_all_tasks_manifest(
                 "unit": TARGET_UNITS.get(target, "meV"),
                 "split_protocol": split_protocol,
                 "role": role,
-                "input_geom": (
-                    "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选，严禁测试期DFT)"
-                    if dataset in ("m3d", "m3d_scaffold")
-                    else "RDKit (严禁测试期DFT)"
-                ),
+                "input_geom": "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选，严禁测试期DFT)",
                 "rounds": rounds,
                 "steps": steps,
                 "config": config_name,
@@ -1934,7 +1930,7 @@ def _build_gap_rdkit_sota_manifest(
                 "dataset": dataset,
                 "split_protocol": split_protocol,
                 "role": role,
-                "input_geom": "RDKit 16选1 MMFF (严禁DFT输入)",
+                "input_geom": "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选，严禁DFT输入)",
                 "rounds": rounds,
                 "steps": steps,
                 "config": config_name,
@@ -2204,7 +2200,7 @@ def _build_gap_rdkit_sota_manifest(
     md_lines = [
         "# ICML 极简高密 `gap`-Only 实验清单（严格无 DFT / RDKit-Only 评测 + 100% 零训练模块内消融）",
         "",
-        f"- **评测铁律**：全表仅评测 **`gap` ($\\Delta\\epsilon$, HOMO-LUMO Gap)**；测试期**严禁输入任何真实 DFT 坐标**（100% RDKit ETKDGv3+MMFF 输入）",
+        f"- **评测铁律**：全表仅评测 **`gap` ($\\Delta\\epsilon$, HOMO-LUMO Gap)**；测试期**严禁输入任何真实 DFT 坐标**（100% 对齐 DeMol/PCQ 确定性单构象 RDKit 输入，禁用 MMFF 多构象筛选）",
         f"- **总实验项**：**{len(arms)} 项** = **{n_train} 个单数据集独立原生单靶标 `gap` 训练任务**（零跨数据集微调！） + **{n_eval} 个零训练任务**（单库开源 `ckpt` 直评 + `K=4` 等算力集成 + **18 项零训练模块内部消融**）",
         "",
         "| 实验模块 | 项数 (训+0训评) | 核心说明 |",
@@ -2287,6 +2283,12 @@ def _method_row_key_and_label(rec: ArmRecord) -> tuple[tuple[int, int, str], str
             f"{disp_name} (2D→3D Ckpt)",
             "DFT 监督训练 → 2D→3D 评测 (无测试期 DFT)",
         )
+    if rec.arm_id.startswith("CKPT_") and rec.track not in ("gtmgc", "unimol_plus"):
+        return (
+            (1, t_order, "hf_ckpt"),
+            f"{disp_name} (开源 DFT 权重 0训直评)",
+            "DFT 训练(开源HF) → RDKit 单构象评测",
+        )
     if rec.role == "baseline_ens" or rec.ensemble_k > 1:
         if rec.train_input_geom == "dft":
             return (
@@ -2300,11 +2302,7 @@ def _method_row_key_and_label(rec: ArmRecord) -> tuple[tuple[int, int, str], str
             f"RDKit {rec.ensemble_k}-Conf Avg",
         )
     if rec.role == "main" or rec.n_rounds > 0:
-        main_geom = (
-            "RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象闭环精修评测"
-            if rec.dataset in ("m3d", "m3d_scaffold")
-            else "RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测"
-        )
+        main_geom = "RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象闭环精修评测"
         if rec.track == "goten":
             return (
                 (9, t_order, f"chemfix_gnn_r{rec.n_rounds}"),
@@ -2328,12 +2326,7 @@ def _method_row_key_and_label(rec: ArmRecord) -> tuple[tuple[int, int, str], str
             f"{disp_name} (DFT-Train, RDKit-Eval R=0)",
             "DFT 训练 → RDKit 单构象评测 (对齐 DeMol/PCQ，无 MMFF 筛选)",
         )
-    r0_geom = (
-        "RDKit 单构象 (无 MMFF 筛选)"
-        if rec.dataset in ("m3d", "m3d_scaffold")
-        else "RDKit (无测试期 DFT)"
-    )
-    return ((2, t_order, "r0"), f"{disp_name} (RDKit R=0)", r0_geom)
+    return ((2, t_order, "r0"), f"{disp_name} (RDKit R=0)", "RDKit 单构象 (对齐 DeMol/PCQ，无 MMFF 筛选)")
 
 
 def _render_pcq_dataset_table(records: list[ArmRecord]) -> str:
@@ -2341,7 +2334,9 @@ def _render_pcq_dataset_table(records: list[ArmRecord]) -> str:
     main_roles = ("oracle", "vanilla_baseline", "baseline", "baseline_ens", "main")
     pcq_rows = [r for r in records if r.dataset == "pcq" and r.role in main_roles and r.primary_target == "gap"]
     lines = [
-        "## 主表 I：PCQM4Mv2 主实验表（DeMol Table 1 协议，测试期无 DFT）",
+        "## 主表 I：PCQM4Mv2 主实验表（OGB-LSC / DeMol Table 1 协议，测试期无 DFT · 单构象 RDKit 评测）",
+        "",
+        "> **主表 I 构象协议（全数据集基准锚点）**：OGB-LSC 官方训练集提供 `SMILES + DFT 平衡构象`，验证/测试集**仅提供 `SMILES`（0 真实 3D 坐标）**；本仓库统一对齐 **DeMol (ICLR 2026) 确定性单构象协议**（固定 `seed=42, num_confs=1` 生成 1 个 RDKit 构象单次前向评测，严禁用 MMFF 能量在多构象间做筛选）。",
         "",
         "| 模型 (Model) | 参数量 / 配置 | 测试输入构象 | Valid MAE ↓ (eV) | Valid MAE ↓ (meV) | 同权重 `r0→rR` ↓ (meV) | 全平面 `τ_all` ↓ (°) | 键长漂移 (Å) |",
         "| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -2474,25 +2469,34 @@ def _render_m3d_goten_style_table(records: list[ArmRecord]) -> str:
 
 
 def _render_qm9_dataset_table(records: list[ArmRecord]) -> str:
-    """Render Main Table III: QM9 12-Property Native From-Scratch Table (Zero Fine-Tuning, RDKit Eval)."""
+    """Render Main Table III: QM9 12-Property Native From-Scratch Table (Aligned with M3D RDKit Eval, Zero Fine-Tuning)."""
     main_roles = ("oracle", "vanilla_baseline", "baseline", "baseline_ens", "main")
     qm9_recs = [r for r in records if r.dataset == "qm9" and r.role in main_roles]
     lines = [
-        "## 主表 III：QM9 十二项量子化学性质主表（100% 原生模型从头训练验证，零微调，统一 RDKit 构象评测）",
+        "## 主表 III：QM9 十二项量子化学性质主表（100% 原生模型从头训练验证 · 零微调 · 允许训练集 DFT · 评测期严禁给 DFT）",
         "",
-        "| 模型 (Model) | $\\mu$ (D) | $\\alpha$ ($a_0^3$) | $\\varepsilon_{\\text{HOMO}}$ (meV) | $\\varepsilon_{\\text{LUMO}}$ (meV) | $\\Delta\\varepsilon$ (meV) | $\\langle R^2\\rangle$ ($a_0^2$) | ZPVE (meV) | $U_0$ (meV) | $U$ (meV) | $H$ (meV) | $G$ (meV) | $C_v$ (cal/mol·K) |",
-        "| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "> **主表 III 构象协议（与 Molecule3D 主表 II 完全对齐，禁用 MMFF 多构象能量筛选，零跨库微调）**：① **顶部斜体独立分隔区**为原论文在**测试期喂入真实 DFT 坐标**的原生从头训练理论上限参考（`DFT-Oracle`，不参与主表无 DFT 排名对比）；② **外部 3D 基线**全部在 QM9 上 100% 原生从头训练，统一采用 **QM9 官方 DFT 构象训练 → DeMol/PCQ 同款 RDKit 单构象验证/测试**（`num_confs=1`，严禁用 MMFF 能量筛选多构象）；③ **本文双框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 100% 原生从头训练，采用 **RDKit 单构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 单构象测试**（全主表测试期 0 DFT 输入、0 跨库微调）。",
+        "",
+        "| 模型 (Model) | 训练 → 评测构象协议 | $\\mu$ (D) | $\\alpha$ ($a_0^3$) | $\\varepsilon_{\\text{HOMO}}$ (meV) | $\\varepsilon_{\\text{LUMO}}$ (meV) | $\\Delta\\varepsilon$ (meV) | $\\langle R^2\\rangle$ ($a_0^2$) | ZPVE (meV) | $U_0$ (meV) | $U$ (meV) | $H$ (meV) | $G$ (meV) | $C_v$ (cal/mol·K) |",
+        "| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for b_name, vals in QM9_NATIVE_DFT_ORACLE_REFERENCES:
-        lines.append(f"| {b_name} | " + " | ".join(vals) + " |")
+        lines.append(
+            f"| {b_name} | *DFT 训练 → DFT 评测 (Oracle 上限，不参与对比)* | " + " | ".join(vals) + " |"
+        )
+    lines.append(
+        "| *—— 理论上限分隔线：以上测试期使用了 DFT Oracle（不参与主表对比）；以下主表评测期均严禁给 DFT ——* | *—* | "
+        + " | ".join(["*—*"] * len(QM9_TASKS))
+        + " |"
+    )
 
     pivoted: dict[tuple[int, int, str], dict[str, Any]] = {}
     has_explicit_r0 = {
         r.track for r in qm9_recs if r.role in ("vanilla_baseline", "baseline") and r.n_rounds == 0
     }
     for r in qm9_recs:
-        sort_k, label, _ = _method_row_key_and_label(r)
-        ent = pivoted.setdefault(sort_k, {"label": label, "vals": {}})
+        sort_k, label, geom_s = _method_row_key_and_label(r)
+        ent = pivoted.setdefault(sort_k, {"label": label, "geom": geom_s, "vals": {}})
         if r.gap_mae_mev is not None:
             ent["vals"][r.primary_target] = r.gap_mae_mev
         if r.role == "main" and r.track not in has_explicit_r0 and r.r0_gap_mae_mev is not None:
@@ -2504,7 +2508,11 @@ def _render_qm9_dataset_table(records: list[ArmRecord]) -> str:
             )
             r0_ent = pivoted.setdefault(
                 (8, sort_k[1], "in_model_r0"),
-                {"label": f"{fw_n} (同权重 R=0 @ RDKit)", "vals": {}},
+                {
+                    "label": f"{fw_n} (同权重 R=0 @ RDKit)",
+                    "geom": "RDKit 单构象 (无 MMFF 筛选)",
+                    "vals": {},
+                },
             )
             r0_ent["vals"][r.primary_target] = r.r0_gap_mae_mev
 
@@ -2518,7 +2526,7 @@ def _render_qm9_dataset_table(records: list[ArmRecord]) -> str:
             dig = 2 if TARGET_UNITS.get(t_name) == "meV" else 4
             val_s = _fmt_f(vmap.get(t_name), digits=dig)
             cells.append(f"{b}{val_s}{b}" if val_s != "—" else "—")
-        lines.append(f"| {ent['label']} | " + " | ".join(cells) + " |")
+        lines.append(f"| {ent['label']} | {ent['geom']} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -2783,7 +2791,20 @@ def _build_qm9_native_main_manifest(
         steps: int,
         cfg_str: str,
         purpose: str,
+        *,
+        geom_protocol: str | None = None,
     ) -> None:
+        if geom_protocol is None:
+            if track == "gin_vn":
+                geom_protocol = "2D 拓扑训练 → 2D 评测 (无 DFT)"
+            elif role == "baseline_ens":
+                geom_protocol = "DFT 训练 → RDKit 4构象平均评测"
+            elif role == "main":
+                geom_protocol = "RDKit 单构象训练 (+DFT 几何监督) → RDKit 单构象评测"
+            elif steps == 0:
+                geom_protocol = "DFT 训练(开源HF) → RDKit 单构象评测"
+            else:
+                geom_protocol = "DFT 训练 → RDKit 单构象评测 (无 MMFF 筛选)"
         arms.append(
             {
                 "idx": len(arms) + 1,
@@ -2795,7 +2816,7 @@ def _build_qm9_native_main_manifest(
                 "unit": TARGET_UNITS.get(target, "meV"),
                 "split_protocol": "QM9 GotenNet 130,831 零泄漏 seed=1 (100% 原生从头训练, 零微调)",
                 "role": role,
-                "input_geom": "2D Topology" if track == "gin_vn" else "RDKit 16选1 MMFF",
+                "input_geom": geom_protocol,
                 "rounds": rounds,
                 "steps": steps,
                 "config": cfg_str,
@@ -2805,23 +2826,23 @@ def _build_qm9_native_main_manifest(
         )
 
     native_baselines: tuple[tuple[str, str, int, str], ...] = (
-        ("schnet", "--track schnet --preset base", qm9_gnn_steps, "NeurIPS'17 原生 3D 距离不变连续滤波 GNN"),
-        ("dimenetpp", "--track dimenetpp --preset base", qm9_gnn_steps, "NeurIPS'20W 原生 3D 键角方向消息传递 GNN"),
-        ("spherenet", "--track spherenet --preset base", qm9_gnn_steps, "ICLR'22 原生 3D 球坐标扭转消息传递 GNN"),
-        ("comenet", "--track comenet --preset base", qm9_gnn_steps, "NeurIPS'22 原生 3D 完备扭转不变 GNN"),
-        ("painn", "--track painn --preset base", qm9_gnn_steps, "ICML'21 原生 E(3) 向量-标量等变 GNN (含等变Dipole头)"),
-        ("et", "--track et --preset base", qm9_gnn_steps, "ICLR'22 原生 TorchMD-NET E(3) 等变 Transformer"),
-        ("leftnet", "--track leftnet --preset base", qm9_gnn_steps, "NeurIPS'23 原生 SE(3) 局部标架等变网络"),
-        ("tensornet", "--track tensornet --preset base", qm9_gnn_steps, "NeurIPS'23 原生 O(3) 二阶笛卡尔张量等变网络"),
-        ("visnet", "--track visnet --preset base", qm9_gnn_steps, "Nat. Commun.'24 原生 E(3) 向量-标量扭转交互网络"),
-        ("goten", "configs/chemfix_gnn_qm9.json (--no-refine)", qm9_gnn_steps, "ICLR'25 原生无改动 GotenNet 在 RDKit 构象上从头训练"),
-        ("demol", "configs/chemfix_transformer_qm9.json (--no-refine)", qm9_tf_steps, "ICLR'26 原生无改动 DeMol (8L d=384) 在 RDKit 构象上从头训练"),
+        ("schnet", "--track schnet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "NeurIPS'17 原生 3D 距离不变连续滤波 GNN (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("dimenetpp", "--track dimenetpp --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "NeurIPS'20W 原生 3D 键角方向消息传递 GNN (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("spherenet", "--track spherenet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "ICLR'22 原生 3D 球坐标扭转消息传递 GNN (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("comenet", "--track comenet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "NeurIPS'22 原生 3D 完备扭转不变 GNN (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("painn", "--track painn --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "ICML'21 原生 E(3) 向量-标量等变 GNN (含等变Dipole头, QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("et", "--track et --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "ICLR'22 原生 TorchMD-NET E(3) 等变 Transformer (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("leftnet", "--track leftnet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "NeurIPS'23 原生 SE(3) 局部标架等变网络 (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("tensornet", "--track tensornet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "NeurIPS'23 原生 O(3) 二阶笛卡尔张量等变网络 (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("visnet", "--track visnet --preset base --input-geom dft --eval-input-geom rdkit", qm9_gnn_steps, "Nat. Commun.'24 原生 E(3) 向量-标量扭转交互网络 (QM9 DFT 训练 → RDKit 单构象评测)"),
+        ("goten", "configs/chemfix_gnn_qm9.json (--no-refine --input-geom dft --eval-input-geom rdkit)", qm9_gnn_steps, "ICLR'25 原生无改动 GotenNet 在 QM9 DFT 构象训练、RDKit 单构象评测"),
+        ("demol", "configs/chemfix_transformer_qm9.json (--no-refine --input-geom dft --eval-input-geom rdkit)", qm9_tf_steps, "ICLR'26 原生无改动 DeMol (8L d=384) 在 QM9 DFT 构象训练、RDKit 单构象评测"),
     )
 
     for s in seeds:
         # Tier 0: Zero-Training DFT->RDKit Conformational Tax Probe
         _add_qm9(
-            "Tier 0: 构象税零训练诊断锚点 (DFT权重 -> RDKit评测)",
+            "Tier 0: 构象税零训练诊断锚点 (开源 DFT 权重 -> RDKit 单构象评测)",
             _fid("CKPT_goten_hf_qm9_gap", s),
             "goten",
             "gap",
@@ -2829,7 +2850,7 @@ def _build_qm9_native_main_manifest(
             "0 (DFT训练HF权重 -> RDKit直评)",
             0,
             "sarpaykent/GotenNet (eval_opensource_ckpts.py goten_hf_qm9)",
-            "零训练揭示构象税：DFT 平衡几何训练的官方原生 GotenNet 直接喂入 RDKit 测试构象时的断崖退化",
+            "零训练揭示构象税：DFT 平衡几何训练的官方原生 GotenNet 直接喂入 RDKit 单构象时的断崖退化",
         )
 
         # Tier A: Native From-Scratch 2D Topology Baseline (12 tasks)
@@ -2846,42 +2867,42 @@ def _build_qm9_native_main_manifest(
                 f"原生 2D GIN-Virtual 从头训练基线 (qm9/{tgt})",
             )
 
-        # Tier B: Native From-Scratch 3D Invariant & Equivariant Baselines on RDKit (11 models x 12 tasks + K=4 0-train ensemble)
+        # Tier B: Native From-Scratch 3D Invariant & Equivariant Baselines (QM9 DFT-Train -> RDKit-Eval, Zero Test-Time DFT)
         for tr_b, cfg_b, st_b, desc_b in native_baselines:
             prefix = "E0_vanilla" if tr_b in ("goten", "demol") else "E0"
             for tgt in QM9_TASKS:
                 _add_qm9(
-                    "Tier B: 原生主流 3D 不变/等变架构 (统一 RDKit 构象从头训练)",
+                    "Tier B: 外部主流 3D 不变/等变架构 (QM9 DFT 训练 → RDKit 单构象评测, 零测试期 DFT, 零微调)",
                     _fid(f"{prefix}_{tr_b}_qm9_{tgt}", s),
                     tr_b,
                     tgt,
                     "vanilla_baseline",
-                    "0 (RDKit Native Scratch)",
+                    "0 (DFT-Train -> RDKit-Eval)",
                     st_b,
                     cfg_b,
                     f"{desc_b} (qm9/{tgt}, 零微调)",
                 )
         for tgt in QM9_TASKS:
             _add_qm9(
-                "Tier B: 原生主流 3D 不变/等变架构 (统一 RDKit 构象从头训练)",
+                "Tier B: 外部主流 3D 不变/等变架构 (QM9 DFT 训练 → RDKit 单构象评测, 零测试期 DFT, 零微调)",
                 _fid(f"E0ens4_goten_qm9_{tgt}", s),
                 "goten",
                 tgt,
                 "baseline_ens",
-                "0 (K=4 等算力0训)",
+                "0 (DFT训, K=4 RDKit等算力0训)",
                 0,
-                f"复用 E0_vanilla_goten_qm9_{tgt}/best.pt",
-                f"零训练等算力对照：GotenNet R=0 四构象测试期平均 (qm9/{tgt})",
+                f"复用 E0_vanilla_goten_qm9_{tgt}/best.pt (--input-geom rdkit --ensemble-k 4)",
+                f"零训练开销：DFT 训练 GotenNet R=0 在 K=4 RDKit 构象上的测试期平均 (qm9/{tgt})",
             )
 
-        # Tier C: Our Dual Conformation Refinement Frameworks (100% Native From-Scratch on QM9, Zero Fine-Tuning!)
+        # Tier C: Our Dual Conformation Refinement Frameworks (RDKit-Train + DFT-Supervision -> RDKit-Eval, Zero Fine-Tuning!)
         for tr_m, stem_m, cfg_m, st_m, label_m in (
-            ("chemfix_gnn", "E3_chemfix_gnn", "configs/chemfix_gnn_qm9.json", qm9_gnn_steps, "ChemFix-GNN: 基于图网络的构象修复框架 (R=3, 原生从头训练)"),
-            ("chemfix_transformer", "E1_chemfix_tf", "configs/chemfix_transformer_qm9.json", qm9_tf_steps, "ChemFix-Transformer: 基于 Transformer 的构象修复框架 (R=3, 原生从头训练)"),
+            ("chemfix_gnn", "E3_chemfix_gnn", "configs/chemfix_gnn_qm9.json (--input-geom rdkit)", qm9_gnn_steps, "ChemFix-GNN: RDKit 单构象训练 + DFT 盆地几何监督 → RDKit R=3 闭环评测"),
+            ("chemfix_transformer", "E1_chemfix_tf", "configs/chemfix_transformer_qm9.json (--input-geom rdkit)", qm9_tf_steps, "ChemFix-Transformer: RDKit 单构象训练 + DFT 盆地几何监督 → RDKit R=3 闭环评测"),
         ):
             for tgt in QM9_TASKS:
                 _add_qm9(
-                    "Tier C: 本文双构象修复框架 (100% 原生从头训练, 零微调)",
+                    "Tier C: 本文双构象修复框架 (RDKit 单构象训练 + DFT 几何监督 → RDKit 单构象评测, 零微调)",
                     _fid(f"{stem_m}_qm9_{tgt}", s),
                     tr_m,
                     tgt,
@@ -2899,10 +2920,10 @@ def _build_qm9_native_main_manifest(
     n_eval = sum(1 for a in arms if a["steps"] == 0)
 
     md_lines = [
-        "# QM9 十二性质原生模型有效性基准清单（100% 原生从头训练 · 零微调 · RDKit 评测）",
+        "# QM9 十二性质原生模型有效性基准清单（100% 原生从头训练 · 零微调 · 允许训练期 DFT · 评测期严禁给 DFT）",
         "",
-        "- **设计铁律**：QM9 数据集**彻底剔除一切预训练-微调相关实验**（无 PCQ→QM9 迁移、无 Uni-Mol/Uni-Mol2 微调、无 2D-3D SSL 预训练基线），所有基线与本文两大构象修复框架（**`ChemFix-GNN`** 与 **`ChemFix-Transformer`**）**100% 在 QM9 RDKit 构象上原生从头训练**，纯粹验证原生模型架构与闭环构象修复机制的内生有效性！",
-        f"- **总计**：**{len(arms)} 项** = **{n_train} 个原生单任务从头训练**（12 性质 × 14 个原生模型） + **{n_eval} 个零训练评测**（1 个构象税诊断锚点 + 12 个 `K=4` 等算力多构象集成）",
+        "- **主表 III 构象协议（与 Molecule3D 主表 II 完全对齐，禁用 MMFF 多构象能量筛选，零跨库微调）**：① **顶部独立斜体区**保留原论文 `DFT-Oracle` 作为理论上限参考（明确标注测试期使用了 DFT Oracle，不参与主表对比）；② **外部 3D 基线**全部在 QM9 上 100% 原生从头训练，统一采用 **QM9 官方 DFT 构象训练 → DeMol/PCQ 同款 RDKit 单构象验证/测试**（`num_confs=1`，严禁用 MMFF 能量筛选多构象）；③ **本文双构象修复框架 (`ChemFix-GNN` / `ChemFix-Transformer`)** 100% 原生从头训练，采用 **RDKit 单构象输入训练 + 训练集 DFT 盆地几何监督 → RDKit 单构象测试**（全主表测试期 0 DFT 输入、0 跨库微调）！",
+        f"- **总计**：**{len(arms)} 项** = **{n_train} 个原生单任务从头训练**（12 性质 × 14 个原生模型） + **{n_eval} 个零训练评测**（1 个开源 DFT 权重构象税诊断锚点 + 12 个 `K=4` 等算力多构象集成）",
         "",
         "| 方法分层 | 项数 (训+0训评) |",
         "| --- | :---: |",
@@ -2915,14 +2936,14 @@ def _build_qm9_native_main_manifest(
     md_lines.extend(
         [
             "",
-            "| # | 分层 | `arm_id` | 模型轨道 | 靶标 | 单位 | 模式 | 步数 | 配置 | 说明 |",
-            "| :---: | --- | --- | :---: | :---: | :---: | :---: | :---: | --- | --- |",
+            "| # | 分层 | `arm_id` | 模型轨道 | 靶标 | 单位 | 训练 → 评测构象协议 | 模式 | 步数 | 配置 | 说明 |",
+            "| :---: | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- | --- |",
         ]
     )
     for a in arms:
         md_lines.append(
             f"| {a['idx']} | {a['block']} | `{a['arm_id']}` | `{a['track']}` "
-            f"| `{a['target']}` | {a['unit']} | {a['rounds']} | {a['steps']} | `{a['config']}` | {a['purpose']} |"
+            f"| `{a['target']}` | {a['unit']} | {a['input_geom']} | {a['rounds']} | {a['steps']} | `{a['config']}` | {a['purpose']} |"
         )
     md_lines.append("")
     md_text = "\n".join(md_lines)

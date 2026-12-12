@@ -69,7 +69,7 @@ bash scripts/run_main_all_tasks.sh
 LIST_ONLY=1 bash scripts/run_m3d_rdkit_suite.sh
 MODEL_TIER=full bash scripts/run_m3d_rdkit_suite.sh
 
-#   3) 主表 III —— QM9 (全 12 项性质，100% QM9 独立原生训练，168训 + 13零训评 = 181项)：
+#   3) 主表 III —— QM9 (全 12 项性质，100% QM9 独立原生从头训练、零微调，与 M3D 完全一致的单构象 RDKit 评测协议：禁用 MMFF 筛选，外部 3D 基线 DFT 训练 -> RDKit 单构象评测，本文 RDKit 单构象训练 + DFT 监督 -> RDKit 单构象评测，168训 + 13零训评 = 181项)：
 LIST_ONLY=1 bash scripts/run_qm9_native_suite.sh
 MODEL_TIER=full bash scripts/run_qm9_native_suite.sh
 ```
@@ -140,7 +140,16 @@ FORCE=1 WORKERS=7 bash scripts/complete_dataset_targets.sh
 转换器 `chemfix convert` 会自动检测同目录下的 `qm9_all_targets.npz` / `m3d_all_targets.npz` 并将全部 12 项 / 4 项性质写入 `*_pairs_cache/targets.npy`：
 
 ```bash
-# M3D 额外开启 DeMol/PCQ 同款单构象 RDKit 重建（禁用 16选1 MMFF 筛选）并落盘 pos_dft.npy：
+# PCQ / M3D / QM9 全部默认采用 DeMol/PCQ 确定性单构象 RDKit 重建（seed=42, num_confs=1，禁用 16选1 MMFF 筛选）并落盘 pos_dft.npy：
+chemfix convert \
+  --pairs data/pcq_pairs/train.jsonl.gz \
+  --cache-out data/pcq_pairs_cache \
+  --plans-out data/pcq_pairs_plans \
+  --gap-unit ev \
+  --split-mode pcq \
+  --save-oracle-pos \
+  --rdkit-conformer-mode demol_single \
+  --workers 16
 chemfix convert \
   --pairs data/m3d_pairs/train.jsonl.gz \
   --cache-out data/m3d_pairs_cache \
@@ -156,6 +165,9 @@ chemfix convert \
   --cache-out data/qm9_pairs_cache \
   --plans-out data/qm9_pairs_plans \
   --gap-unit ha \
+  --split-mode qm9_goten \
+  --save-oracle-pos \
+  --rdkit-conformer-mode demol_single \
   --workers 16
 
 chemfix validate \

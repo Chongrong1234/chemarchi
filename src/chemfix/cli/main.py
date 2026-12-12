@@ -116,11 +116,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument(
         "--rdkit-conformer-mode",
         choices=("recorded", "demol_single", "etkdg_single"),
-        default="recorded",
+        default="demol_single",
         help=(
-            "RDKit conformer source: 'recorded' keeps pos from pairs JSONL; "
-            "'demol_single' regenerates DeMol/Uni-Mol single-conformer RDKit (num_confs=1, zero MMFF screening); "
-            "'etkdg_single' regenerates single unrelaxed ETKDG conformer (zero MMFF)"
+            "RDKit conformer source (default: 'demol_single' = DeMol/PCQ deterministic single-conformer "
+            "seed=42, num_confs=1, zero MMFF screening; 'etkdg_single' = single unrelaxed ETKDG; "
+            "'recorded' = keep legacy pos stored in pairs JSONL)"
         ),
     )
     p_conv.add_argument("--val-size", type=int, default=None, help="Explicit validation set count override")
