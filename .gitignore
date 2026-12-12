@@ -1,0 +1,33 @@
+# Byte-compiled / packaging
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Datasets, caches, and training outputs (anchored at repo root)
+/data/
+/outputs/
+/runs/
+/vendor_cache/
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+*.parquet
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

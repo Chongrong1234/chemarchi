@@ -1,0 +1,307 @@
+"""PyTorch Datasets, dense batch collation, and single-dataset DataLoader builders."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.distributed import DistributedSampler
+
+from ..chem.graph import pairwise_distances
+from ..constants import ATOM_MASK_CUTOFF_ANGSTROM, N_TARGETS
+from .cache_io import (
+    close_mmap_dict,
+    load_cache_arrays,
+    load_plan_arrays,
+    read_cache_row,
+    read_plan_row,
+)
+
+
+class PairsDataset(Dataset[dict[str, Any]]):
+    """Single-dataset memory-mapped reader yielding molecule features + surgery plan."""
+
+    def __init__(
+        self,
+        cache_dir: str,
+        plan_dir: str,
+        split_ids: tuple[int, ...] = (0,),
+    ) -> None:
+        super().__init__()
+        self.cache_dir = cache_dir
+        self.plan_dir = plan_dir
+        self.arrays = load_cache_arrays(cache_dir)
+        self.plans = load_plan_arrays(plan_dir)
+
+        n_cache = len(self.arrays["index"])
+        n_planned = len(self.plans["n_atoms"])
+        if n_planned != n_cache:
+            raise ValueError(
+                f"Plan count ({n_planned}) != cache count ({n_cache}) between "
+                f"{plan_dir!r} and {cache_dir!r}."
+            )
+        if not np.array_equal(
+            np.asarray(self.plans["n_atoms"]),
+            np.diff(np.asarray(self.arrays["atom_offsets"])),
+        ):
+            raise ValueError(
+                "Plan n_atoms does not match cache atom_offsets row-by-row."
+            )
+
+        if "split" in self.arrays:
+            split = np.asarray(self.arrays["split"])
+            mask = np.isin(split, np.asarray(split_ids, dtype=split.dtype))
+            self.rows = np.flatnonzero(mask)
+        else:
+            self.rows = np.arange(n_cache, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return int(self.rows.shape[0])
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        row = int(self.rows[idx])
+        item = read_cache_row(self.arrays, row)
+        item["plan"] = read_plan_row(self.plans, row)
+        return item
+
+    def target_matrix(self) -> np.ndarray:
+        """Return ``(N_split, N_TARGETS)`` target array for standardization."""
+        return np.asarray(self.arrays["targets"], dtype=np.float32)[self.rows]
+
+    def close(self) -> None:
+        close_mmap_dict(self.arrays)
+        close_mmap_dict(self.plans)
+
+
+def collate_molecules(items: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+    """Pad ragged molecular graph items into dense tensors with structure-aware masks."""
+    b = len(items)
+    n_max = max(1, max(int(it["n"]) for it in items))
+    m_max = max(1, max(int(it["m"]) for it in items))
+
+    z = np.zeros((b, n_max), dtype=np.int64)
+    atom_class = np.zeros((b, n_max), dtype=np.int64)
+    atom_fields = np.zeros((b, n_max, 7), dtype=np.int64)
+    atom_mask = np.zeros((b, n_max), dtype=bool)
+    pos = np.zeros((b, n_max, 3), dtype=np.float32)
+    spd = np.full((b, n_max, n_max), 16, dtype=np.int64)
+    aa_mask = np.zeros((b, n_max, n_max), dtype=bool)
+    bond_gt = np.zeros((b, n_max, n_max), dtype=bool)
+
+    bond_idx = np.zeros((b, m_max, 2), dtype=np.int64)
+    bond_fields = np.zeros((b, m_max, 5), dtype=np.int64)
+    bond_class = np.zeros((b, m_max), dtype=np.int64)
+    bond_mask = np.zeros((b, m_max), dtype=bool)
+    spd_line = np.full((b, m_max, m_max), 16, dtype=np.int64)
+    bb_mask = np.zeros((b, m_max, m_max), dtype=bool)
+    ab_mask = np.zeros((b, n_max, m_max), dtype=bool)
+
+    targets = np.full((b, N_TARGETS), np.nan, dtype=np.float32)
+    mol_index = np.zeros(b, dtype=np.int64)
+
+    for k, it in enumerate(items):
+        n = int(it["n"])
+        m = int(it["m"])
+        mol_index[k] = int(it["index"])
+        tgt = np.asarray(it["targets"], dtype=np.float32)
+        targets[k, : min(N_TARGETS, tgt.shape[0])] = tgt[:N_TARGETS]
+
+        if n > 0:
+            z[k, :n] = it["z"]
+            atom_class[k, :n] = it["atom_class"]
+            atom_fields[k, :n] = it["atom_fields"]
+            atom_mask[k, :n] = True
+            pos[k, :n] = it["pos"]
+            spd[k, :n, :n] = it["spd"]
+            dist = pairwise_distances(it["pos"])
+            aa_mask[k, :n, :n] = dist <= ATOM_MASK_CUTOFF_ANGSTROM
+            np.fill_diagonal(aa_mask[k, :n, :n], True)
+
+        if m > 0:
+            pairs = it["bond_pairs"]
+            bond_idx[k, :m] = pairs
+            bond_fields[k, :m] = it["bond_fields"]
+            bond_class[k, :m] = it["bond_class"]
+            bond_mask[k, :m] = True
+            spd_line[k, :m, :m] = it["spd_line"]
+
+            # Bond-level structure-aware mask: line-graph adjacency + conjugated 2-hop + self
+            line_adj = it["line_shared"] >= 0
+            is_conj = (it["bond_fields"][:, 1] == 2)
+            conj_adj = line_adj & (is_conj[:, None] & is_conj[None, :])
+            conj_2hop = (conj_adj.astype(np.int32) @ conj_adj.astype(np.int32)) > 0
+            bb = line_adj | conj_2hop
+            np.fill_diagonal(bb, True)
+            bb_mask[k, :m, :m] = bb
+
+            for b_i in range(m):
+                u, v = int(pairs[b_i, 0]), int(pairs[b_i, 1])
+                bond_gt[k, u, v] = True
+                bond_gt[k, v, u] = True
+                aa_mask[k, u, v] = True
+                aa_mask[k, v, u] = True
+                ab_mask[k, u, b_i] = True
+                ab_mask[k, v, b_i] = True
+
+    def _t(arr: np.ndarray) -> torch.Tensor:
+        return torch.from_numpy(np.ascontiguousarray(arr))
+
+    return {
+        "index": _t(mol_index),
+        "z": _t(z),
+        "atom_class": _t(atom_class),
+        "atom_fields": _t(atom_fields),
+        "atom_mask": _t(atom_mask),
+        "pos": _t(pos),
+        "spd": _t(spd),
+        "aa_mask": _t(aa_mask),
+        "bond_gt": _t(bond_gt),
+        "bond_idx": _t(bond_idx),
+        "bond_fields": _t(bond_fields),
+        "bond_class": _t(bond_class),
+        "bond_mask": _t(bond_mask),
+        "spd_line": _t(spd_line),
+        "bb_mask": _t(bb_mask),
+        "ab_mask": _t(ab_mask),
+        "targets": _t(targets),
+    }
+
+
+def collate_plans(plan_items: list[dict[str, Any]], n_max: int) -> dict[str, torch.Tensor]:
+    """Pad ragged torsion/plane surgery plans into dense tensors."""
+    b = len(plan_items)
+    q_max = max(1, max(int(p["quad_atoms"].shape[0]) for p in plan_items))
+
+    quads = np.zeros((b, q_max, 4), dtype=np.int64)
+    quad_mask = np.zeros((b, q_max), dtype=bool)
+    quad_sub = np.zeros((b, q_max, n_max), dtype=bool)
+    quad_type = np.zeros((b, q_max), dtype=np.int64)     # 0 = PLANE_PAD
+    quad_basin = np.full((b, q_max), -1, dtype=np.int64) # -1 = unlabeled/padded
+    quad_delta = np.zeros((b, q_max), dtype=np.float32)
+    quad_ring = np.zeros((b, q_max), dtype=np.int64)
+    quad_depth = np.zeros((b, q_max), dtype=np.int64)
+
+    for k, p in enumerate(plan_items):
+        n = int(p["n"])
+        q = int(p["quad_atoms"].shape[0])
+        if q > 0:
+            quads[k, :q] = p["quad_atoms"]
+            quad_mask[k, :q] = True
+            quad_sub[k, :q, :n] = p["quad_sub"]
+            quad_type[k, :q] = p["quad_type"]
+            quad_basin[k, :q] = p["quad_basin"]
+            quad_delta[k, :q] = p["quad_delta"]
+            quad_ring[k, :q] = p["quad_ring"]
+            quad_depth[k, :q] = p["quad_depth"]
+
+    def _t(arr: np.ndarray) -> torch.Tensor:
+        return torch.from_numpy(np.ascontiguousarray(arr))
+
+    return {
+        "quads": _t(quads),
+        "quad_mask": _t(quad_mask),
+        "quad_sub": _t(quad_sub),
+        "quad_type": _t(quad_type),
+        "quad_basin": _t(quad_basin),
+        "quad_delta": _t(quad_delta),
+        "quad_ring": _t(quad_ring),
+        "quad_depth": _t(quad_depth),
+    }
+
+
+def collate_pairs(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Collate ``PairsDataset`` items into ``{**molecule_batch, 'plan': plan_batch}``."""
+    batch = collate_molecules(items)
+    n_max = int(batch["atom_mask"].shape[1])
+    batch["plan"] = collate_plans([it["plan"] for it in items], n_max)
+    return batch
+
+
+def build_pairs_loaders(
+    cache_dir: str,
+    plan_dir: str,
+    batch_size: int,
+    *,
+    num_workers: int = 0,
+    seed: int = 42,
+    rank: int = 0,
+    world_size: int = 1,
+    train_split_ids: tuple[int, ...] = (0,),
+    val_split_ids: tuple[int, ...] = (1,),
+    test_split_ids: tuple[int, ...] = (2,),
+) -> tuple[dict[str, PairsDataset], dict[str, DataLoader[dict[str, Any]]]]:
+    """Build single-dataset train/val/test DataLoaders with DDP shard support."""
+    train_ds = PairsDataset(cache_dir, plan_dir, split_ids=train_split_ids)
+    val_ds = PairsDataset(cache_dir, plan_dir, split_ids=val_split_ids)
+    test_ds = PairsDataset(cache_dir, plan_dir, split_ids=test_split_ids)
+
+    if len(val_ds) == 0:
+        val_ds = train_ds
+    if len(test_ds) == 0:
+        test_ds = val_ds
+
+    datasets = {"train": train_ds, "val": val_ds, "test": test_ds}
+
+    common_kwargs: dict[str, Any] = {
+        "collate_fn": collate_pairs,
+        "num_workers": num_workers,
+    }
+    if num_workers > 0:
+        common_kwargs["persistent_workers"] = True
+        common_kwargs["pin_memory"] = True
+
+    sampler: DistributedSampler[dict[str, Any]] | None = None
+    generator: torch.Generator | None = None
+    if world_size > 1:
+        sampler = DistributedSampler(
+            train_ds,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=True,
+            seed=seed,
+            drop_last=True,
+        )
+    else:
+        generator = torch.Generator()
+        generator.manual_seed(seed)
+
+    drop_last = len(train_ds) >= batch_size * max(1, world_size)
+    loaders: dict[str, DataLoader[dict[str, Any]]] = {
+        "train": DataLoader(
+            train_ds,
+            batch_size=batch_size,
+            shuffle=(sampler is None),
+            sampler=sampler,
+            generator=generator,
+            drop_last=drop_last,
+            **common_kwargs,
+        ),
+        "val": DataLoader(
+            val_ds,
+            batch_size=batch_size,
+            shuffle=False,
+            **common_kwargs,
+        ),
+        "test": DataLoader(
+            test_ds,
+            batch_size=batch_size,
+            shuffle=False,
+            **common_kwargs,
+        ),
+    }
+    return datasets, loaders
+
+
+def cycling_loader(loader: DataLoader[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Infinite step-driven iterator advancing ``DistributedSampler.set_epoch``."""
+    sampler = getattr(loader, "sampler", None)
+    epoch = 0
+    while True:
+        if hasattr(sampler, "set_epoch"):
+            sampler.set_epoch(epoch)
+        for batch in loader:
+            yield batch
+        epoch += 1
