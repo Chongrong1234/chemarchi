@@ -947,6 +947,9 @@ class ClosedLoopTrainer:
                         {
                             "steps": self.step,
                             "status": "in_progress",
+                            "input_geom": self.cfg.effective_eval_input_geom,
+                            "train_input_geom": self.cfg.input_geom,
+                            "eval_input_geom": self.cfg.effective_eval_input_geom,
                             "splits": {"val": metrics},
                         },
                     )

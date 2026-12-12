@@ -350,6 +350,18 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E3_chemfix_gnn_m3d_scaffold_gap", "config.json")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E1_chemfix_tf_m3d_scaffold_gap", "config.json")))
 
+            # Verify Main Table II protocol: external 3D baselines train on DFT & eval on RDKit;
+            # 2D gin_vn & our dual frameworks train on RDKit (+DFT supervision for ours) & eval on RDKit!
+            for ext_3d_arm in ("E0_painn_m3d_mu", "E0_visnet_m3d_gap", "E0_vanilla_goten_m3d_gap", "E0_vanilla_demol_m3d_gap"):
+                ext_cfg = ExperimentConfig.load(os.path.join(tmp, ext_3d_arm, "config.json"))
+                self.assertEqual(ext_cfg.train.input_geom, "dft", msg=ext_3d_arm)
+                self.assertEqual(ext_cfg.train.eval_input_geom, "rdkit", msg=ext_3d_arm)
+                self.assertEqual(ext_cfg.train.effective_eval_input_geom, "rdkit", msg=ext_3d_arm)
+            for rdk_arm in ("E0_gin_vn_m3d_gap", "E3_chemfix_gnn_m3d_scaffold_gap", "E1_chemfix_tf_m3d_scaffold_gap"):
+                rdk_cfg = ExperimentConfig.load(os.path.join(tmp, rdk_arm, "config.json"))
+                self.assertEqual(rdk_cfg.train.input_geom, "rdkit", msg=rdk_arm)
+                self.assertEqual(rdk_cfg.train.effective_eval_input_geom, "rdkit", msg=rdk_arm)
+
             proc_qm9 = subprocess.run(
                 ["bash", os.path.join(root, "scripts", "run_qm9_native_suite.sh")],
                 cwd=root,
@@ -369,19 +381,21 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E3_chemfix_gnn_qm9_r2", "config.json")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "E1_chemfix_tf_qm9_gap", "config.json")))
 
-            # 3. Simulate completed M3D 5-column runs (Random mu/homo/lumo/gap + Scaffold gap) and check
-            # standalone table1_pcqm4mv2.md, table2_molecule3d.md (with GotenNet `std.`), table3_qm9.md!
+            # 3. Simulate completed M3D 5-column runs (external PaiNN: DFT-train -> RDKit-eval;
+            # ours: RDKit-train + DFT supervision -> RDKit-eval) and check table2_molecule3d.md!
             from chemfix.reporting import summarize_experiment_suite
 
-            for tr, role, nr, pfx, vals in (
-                ("painn", "vanilla_baseline", 0, "E0", {"mu": 0.0310, "homo": 38.0, "lumo": 35.0, "gap": 52.0, "scaf": 158.0}),
-                ("chemfix_gnn", "main", 3, "E3", {"mu": 0.0140, "homo": 16.0, "lumo": 16.5, "gap": 24.0, "scaf": 112.0}),
-                ("chemfix_transformer", "main", 3, "E1", {"mu": 0.0155, "homo": 17.5, "lumo": 17.0, "gap": 26.0, "scaf": 115.0}),
+            for tr, role, nr, pfx, tr_geom, vals in (
+                ("painn", "vanilla_baseline", 0, "E0", "dft", {"mu": 0.0310, "homo": 38.0, "lumo": 35.0, "gap": 52.0, "scaf": 158.0}),
+                ("chemfix_gnn", "main", 3, "E3", "rdkit", {"mu": 0.0140, "homo": 16.0, "lumo": 16.5, "gap": 24.0, "scaf": 112.0}),
+                ("chemfix_transformer", "main", 3, "E1", "rdkit", {"mu": 0.0155, "homo": 17.5, "lumo": 17.0, "gap": 26.0, "scaf": 115.0}),
             ):
                 for tgt in ("mu", "homo", "lumo", "gap"):
                     adir = os.path.join(tmp, f"{pfx}_{tr}_m3d_{tgt}")
                     os.makedirs(adir, exist_ok=True)
                     c = build_preset_config(tr, "smoke")
+                    c.train.input_geom = tr_geom
+                    c.train.eval_input_geom = "rdkit"
                     c.refine.enabled = nr > 0
                     c.refine.n_rounds = nr
                     c.loss.target_indices = (TARGET_NAMES.index(tgt),)
@@ -391,12 +405,20 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                         json.dump(pl, fh)
                     with open(os.path.join(adir, "final_metrics.json"), "w", encoding="utf-8") as fh:
                         json.dump(
-                            {"steps": 300000, "splits": {"test": {"n": 1000, "loss": 0.1, "mae": {tgt: vals[tgt]}, "tau_err_deg_by_type": {"all": 18.5}}}},
+                            {
+                                "steps": 300000,
+                                "input_geom": "rdkit",
+                                "train_input_geom": tr_geom,
+                                "eval_input_geom": "rdkit",
+                                "splits": {"test": {"n": 1000, "loss": 0.1, "mae": {tgt: vals[tgt]}, "tau_err_deg_by_type": {"all": 18.5}}},
+                            },
                             fh,
                         )
                 sdir = os.path.join(tmp, f"{pfx}_{tr}_m3d_scaffold_gap")
                 os.makedirs(sdir, exist_ok=True)
                 cs = build_preset_config(tr, "smoke")
+                cs.train.input_geom = tr_geom
+                cs.train.eval_input_geom = "rdkit"
                 cs.refine.enabled = nr > 0
                 cs.refine.n_rounds = nr
                 pls = cs.to_dict()
@@ -405,7 +427,13 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                     json.dump(pls, fh)
                 with open(os.path.join(sdir, "final_metrics.json"), "w", encoding="utf-8") as fh:
                     json.dump(
-                        {"steps": 300000, "splits": {"test": {"n": 1000, "loss": 0.1, "mae": {"gap": vals["scaf"]}, "tau_err_deg_by_type": {"all": 21.0}}}},
+                        {
+                            "steps": 300000,
+                            "input_geom": "rdkit",
+                            "train_input_geom": tr_geom,
+                            "eval_input_geom": "rdkit",
+                            "splits": {"test": {"n": 1000, "loss": 0.1, "mae": {"gap": vals["scaf"]}, "tau_err_deg_by_type": {"all": 21.0}}},
+                        },
                         fh,
                     )
 
@@ -415,15 +443,59 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             with open(rep["per_dataset_tables"]["m3d"], encoding="utf-8") as fh:
                 m3d_md = fh.read()
             self.assertIn("主表 II：Molecule3D 主实验表（GotenNet Table 2 样式", m3d_md)
-            self.assertIn("PaiNN (RDKit R=0)", m3d_md)
+            self.assertIn("理论上限分隔线：以上测试期使用了 DFT Oracle（不参与主表对比）", m3d_md)
+            self.assertIn("PaiNN (DFT-Train, RDKit-Eval R=0)", m3d_md)
+            self.assertIn("DFT 训练 → RDKit 16选1 MMFF 评测", m3d_md)
             self.assertIn("**ChemFix-GNN (R=3, Ours)**", m3d_md)
             self.assertIn("**ChemFix-Transformer (R=3, Ours)**", m3d_md)
+            self.assertIn("RDKit 训练 (+DFT 几何监督) → RDKit 闭环精修评测", m3d_md)
             self.assertIn("0.0133", m3d_md)  # exact GotenNet `std.` on (0.0140, 0.0160, 0.0165, 0.0240)
             with open(rep["per_dataset_tables"]["qm9"], encoding="utf-8") as fh:
                 qm9_md = fh.read()
             self.assertIn("100% 原生模型从头训练验证，零微调", qm9_md)
             self.assertNotIn("GraphMVP", qm9_md)
             self.assertNotIn("3D-MGP", qm9_md)
+
+    def test_dft_train_rdkit_eval_loader_zero_test_dft_leakage(self) -> None:
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        from chemfix.cli.main import _write_synthetic_smoke_cache
+        from chemfix.data.dataset import build_pairs_loaders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c_dir = os.path.join(tmp, "cache")
+            p_dir = os.path.join(tmp, "plans")
+            _write_synthetic_smoke_cache(c_dir, p_dir, n_mols=24)
+
+            ds_rdk, _ = build_pairs_loaders(
+                c_dir, p_dir, batch_size=4, input_geom="rdkit", eval_input_geom="rdkit"
+            )
+            ds_dft_to_rdk, _ = build_pairs_loaders(
+                c_dir, p_dir, batch_size=4, input_geom="dft", eval_input_geom="rdkit"
+            )
+            ds_oracle, _ = build_pairs_loaders(
+                c_dir, p_dir, batch_size=4, input_geom="dft"
+            )
+            try:
+                # Train split receives exact DFT coordinates (differing from unrefined RDKit pos)
+                np.testing.assert_allclose(ds_dft_to_rdk["train"][0]["pos"], ds_oracle["train"][0]["pos"])
+                self.assertFalse(
+                    np.allclose(ds_dft_to_rdk["train"][0]["pos"], ds_rdk["train"][0]["pos"]),
+                    msg="DFT training geometry should differ from RDKit conformer",
+                )
+                # Val & Test splits strictly receive RDKit conformers (zero DFT leakage!)
+                for sp_name in ("val", "test"):
+                    item_eval = ds_dft_to_rdk[sp_name][0]
+                    self.assertNotIn("pos_dft", item_eval)
+                    np.testing.assert_allclose(item_eval["pos"], ds_rdk[sp_name][0]["pos"])
+                    self.assertFalse(np.allclose(item_eval["pos"], ds_oracle[sp_name][0]["pos"]))
+            finally:
+                for grp in (ds_rdk, ds_dft_to_rdk, ds_oracle):
+                    for d in grp.values():
+                        d.close()
 
 
 if __name__ == "__main__":

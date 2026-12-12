@@ -402,7 +402,8 @@ class TrainConfig:
     val_plans: str | None = None
     test_cache: str | None = None       # Optional external official test cache (e.g. PCQ 37,742 test-dev)
     test_plans: str | None = None
-    input_geom: str = "rdkit"           # "rdkit" | "dft" (same-recipe DFT Oracle arm)
+    input_geom: str = "rdkit"           # "rdkit" | "dft" (training split 3D input geometry)
+    eval_input_geom: str | None = None  # "rdkit" | "dft" | None (None defaults to input_geom; set "rdkit" for DFT-train -> RDKit-eval)
     decontaminated_eval_only: bool = False  # Filter val/test by decontaminated_mask.npy (PCQ->M3D/QM9)
     train_subset_size: int = 0          # >0 subsamples train split while locking val/test
     train_subset_seed: int = 42
@@ -427,9 +428,17 @@ class TrainConfig:
             )
         if self.input_geom not in ("rdkit", "dft"):
             raise ValueError(f"input_geom must be 'rdkit' or 'dft', got {self.input_geom!r}")
+        if self.eval_input_geom is not None and self.eval_input_geom not in ("rdkit", "dft"):
+            raise ValueError(
+                f"eval_input_geom must be None, 'rdkit', or 'dft', got {self.eval_input_geom!r}"
+            )
         if self.lora_rank < 0:
             raise ValueError(f"lora_rank must be >= 0, got {self.lora_rank}")
         self.betas = (float(self.betas[0]), float(self.betas[1]))
+
+    @property
+    def effective_eval_input_geom(self) -> str:
+        return self.eval_input_geom if self.eval_input_geom is not None else self.input_geom
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)

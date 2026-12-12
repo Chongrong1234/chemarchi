@@ -37,6 +37,7 @@ M3D_SPLIT_MODE="${M3D_SPLIT_MODE:-m3d_random}"
 QM9_SPLIT_FILE="${QM9_SPLIT_FILE:-}"
 M3D_SPLIT_FILE="${M3D_SPLIT_FILE:-}"
 SAVE_ORACLE_POS="${SAVE_ORACLE_POS:-0}"
+M3D_SAVE_ORACLE_POS="${M3D_SAVE_ORACLE_POS:-1}"
 AUTO_DOWNLOAD="${AUTO_DOWNLOAD:-1}"
 FORCE_RECONVERT="${FORCE_RECONVERT:-0}"
 ALLOW_NO_RDKIT="${ALLOW_NO_RDKIT:-0}"
@@ -155,7 +156,7 @@ prepare_single_dataset() {
   if [[ "${ALLOW_NO_RDKIT}" == "1" ]]; then
     conv_extra+=( --allow-no-rdkit )
   fi
-  if [[ "${SAVE_ORACLE_POS}" == "1" ]]; then
+  if [[ "${SAVE_ORACLE_POS}" == "1" || ( "${ds}" == "m3d" && "${M3D_SAVE_ORACLE_POS}" == "1" ) ]]; then
     conv_extra+=( --save-oracle-pos )
   fi
 

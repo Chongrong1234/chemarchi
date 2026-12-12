@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
-# Main Table II: Molecule3D Full Mainstream Method Benchmark on RDKit Conformers (GotenNet Table 2 Style).
+# Main Table II: Molecule3D Full Mainstream Method Benchmark (GotenNet Table 2 Style, Zero Test-Time DFT).
 #
-# Evaluates the complete 2017-2026 mainstream molecular model spectrum + our closed-loop
-# `ChemFix (R=3)` strictly on RDKit 16-choose-1 MMFF conformers (`data/m3d_pairs_cache`),
-# following GotenNet (ICLR 2025) Table 2's exact 5-column evaluation protocol per model:
+# Protocol ("DFT allowed in training, strictly forbidden at evaluation"):
+#   - External 3D Baselines (`schnet..visnet`, `goten_r0`, `demol_r0`):
+#       Trained on Molecule3D official DFT equilibrium geometries (`--input-geom dft`),
+#       validated (checkpoint selection) and tested strictly on RDKit 16-choose-1 MMFF
+#       conformers (`--eval-input-geom rdkit`, zero test-time DFT!).
+#   - 2D / 2D->3D Baselines (`gin_vn`, `gtmgc_ckpt`):
+#       `gin_vn` uses 2D molecular topology only; `gtmgc_ckpt` uses official M3D DFT-supervised
+#       2D->3D weights evaluated without test-time DFT.
+#   - Our Dual Conformation Refinement Frameworks (`chemfix_gnn`, `chemfix_transformer`, R=3):
+#       Trained on RDKit 16-choose-1 MMFF input conformers (`--input-geom rdkit`) using
+#       training-set DFT plane/basin labels as closed-loop geometric supervision, and
+#       evaluated strictly on RDKit conformers (`--eval-input-geom rdkit`).
+#
+# Following GotenNet (ICLR 2025) Table 2's exact 5-column evaluation protocol per model:
 #   - Random Split (6:2:2)   : `mu` (D), `homo` (eV), `lumo` (eV), `gap` (eV) -> `std.` auto-computed
 #   - Scaffold Split (6:2:2) : `gap` (eV)  [set FULL_SCAFFOLD_4TASKS=1 to run all 4 on Scaffold too]
 #
 # Supported native single-dataset method tokens in `MODELS` (ZERO cross-dataset fine-tuning!):
-#   - Tier A (2D / Single-Dataset M3D 2D->3D): `gtmgc_ckpt`, `gin_vn`
-#   - Tier B (Native Scratch 3D Invariant / Equivariant RDKit Baselines):
+#   - Tier A (2D / Single-Dataset M3D DFT-Supervised 2D->3D): `gtmgc_ckpt`, `gin_vn`
+#   - Tier B (External 3D Invariant / Equivariant Baselines: DFT-Train -> RDKit-Eval):
 #       `schnet`, `dimenetpp`, `comenet`, `spherenet`, `painn`, `et`, `leftnet`,
 #       `tensornet`, `visnet`, `goten_r0` (+ 0-train `goten_ens4`), `demol_r0`
-#   - Tier C (Our Dual Conformation Refinement Frameworks, 100% Native M3D Scratch):
+#   - Tier C (Our Dual Conformation Refinement Frameworks: RDKit-Train + DFT-Supervision -> RDKit-Eval):
 #       `chemfix_gnn` (Graph-Network Conformation Refinement Framework, alias: `goten_chemfix`),
 #       `chemfix_transformer` (Transformer Conformation Refinement Framework, alias: `demol_chemfix`)
 #
@@ -179,7 +190,12 @@ run_external_track_col() {
     extra_flags+=( --resume "${out_dir}/last.pt" )
   fi
 
-  echo "== [M3D RDKit Baseline | ${track} | ${ds_tag} | target=${tgt}] -> ${out_dir} =="
+  local train_geom="dft"
+  if [[ "${track}" == "gin_vn" ]]; then
+    train_geom="rdkit"
+  fi
+
+  echo "== [M3D Baseline (${train_geom^^}-Train -> RDKit-Eval) | ${track} | ${ds_tag} | target=${tgt}] -> ${out_dir} =="
   "${LAUNCH[@]}" train \
     --track "${track}" \
     --preset base \
@@ -187,7 +203,8 @@ run_external_track_col() {
     --plans "${PLANS_DIR}" \
     --target "${tgt}" \
     --split-variant "${split_var}" \
-    --input-geom rdkit \
+    --input-geom "${train_geom}" \
+    --eval-input-geom rdkit \
     --out-dir "${out_dir}" \
     --suite-role vanilla_baseline \
     --suite-dataset "${ds_tag}" \
@@ -236,11 +253,13 @@ run_native_backbone_col() {
   fi
 
   local enabled_str="true"
+  local train_geom="rdkit"
   if (( rounds == 0 )); then
     enabled_str="false"
+    train_geom="dft"
   fi
 
-  echo "== [M3D ${role} R=${rounds} | ${track} | ${ds_tag} | target=${tgt}] -> ${out_dir} =="
+  echo "== [M3D ${role} R=${rounds} (${train_geom^^}-Train -> RDKit-Eval) | ${track} | ${ds_tag} | target=${tgt}] -> ${out_dir} =="
   "${LAUNCH[@]}" train \
     --track "${track}" \
     --config "${REPO_ROOT}/${cfg_rel}" \
@@ -248,7 +267,8 @@ run_native_backbone_col() {
     --plans "${PLANS_DIR}" \
     --target "${tgt}" \
     --split-variant "${split_var}" \
-    --input-geom rdkit \
+    --input-geom "${train_geom}" \
+    --eval-input-geom rdkit \
     --out-dir "${out_dir}" \
     --suite-role "${role}" \
     --suite-dataset "${ds_tag}" \

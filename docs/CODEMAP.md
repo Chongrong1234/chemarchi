@@ -34,7 +34,7 @@ chem-fix/
 │   │   ├── validator.py             # 离线缓存/计划完整性与 SO(3) 执行深度序校验器
 │   │   ├── calibration.py           # 经验 DFT 二面角盆地校准审计与锚点距离-扭转角审计
 │   │   ├── rmd17.py                 # 零 PyTorch 依赖 rMD17 轨迹加载、950/50 划分与合成力场生成器
-│   │   └── dataset.py               # PyTorch PairsDataset（支持 DFT Oracle 坐标与固定验证集规模子采样）
+│   │   └── dataset.py               # PyTorch PairsDataset（支持训练/评测构象分离：DFT 训练 -> RDKit 评测，零测试期 DFT 泄漏）
 │   ├── geometry/                    # 双轨共享可微几何手术栈（PyTorch）
 │   │   ├── ops.py                   # 零点安全范数、成对距离、有向二面角、防撞统计与键长漂移度量
 │   │   ├── surgery.py               # 按深度序串行现算转轴的可微 Rodrigues 手术与多构象盆地采样
@@ -64,7 +64,7 @@ chem-fix/
 │   ├── audit_zero_leakage.sh        # 一键数据集零泄漏与跨库去污掩码审计脚本
 │   ├── audit_zero_leakage.py        # 原始 JSONL / 转换缓存防泄漏与跨库重叠审计器
 │   ├── run_main_all_tasks.sh        # 双构象修复框架全数据集独立从头训练 + 18 项零训练内部消融一键调度（零跨数据集微调）
-│   ├── run_m3d_rdkit_suite.sh       # 主表 II：Molecule3D GotenNet Table 2 样式 5 列独立原生 RDKit 评测套件（零跨库微调）
+│   ├── run_m3d_rdkit_suite.sh       # 主表 II：Molecule3D GotenNet Table 2 样式 5 列套件（外部基线 DFT训->RDKit评，本文 RDKit训+DFT监督->RDKit评）
 │   ├── run_qm9_native_suite.sh      # 主表 III：QM9 全 12 项性质 100% 独立原生从头训练 RDKit 评测套件（零跨库微调）
 │   ├── run_main_table.sh            # 对标 DeMol/GotenNet 三表实验矩阵调度（支持 DDP、分卡并发与断点续训）
 │   ├── run_internal_ablations.sh    # 18 项零训练成本模块内部消融与轮数收敛扫描套件

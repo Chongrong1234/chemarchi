@@ -65,7 +65,7 @@ QUICK_TEST=1 FULL_SUITE=1 bash scripts/run_main_table.sh
 LIST_ONLY=1 bash scripts/run_main_all_tasks.sh
 bash scripts/run_main_all_tasks.sh
 
-#   2) 主表 II —— Molecule3D (GotenNet Table 2 样式 5 列，100% M3D 独立原生训练，70训 + 6零训评 = 76项)：
+#   2) 主表 II —— Molecule3D (GotenNet Table 2 样式 5 列：外部 3D 基线 DFT 训练 -> RDKit 评测，本文方法 RDKit 训练 + DFT 监督 -> RDKit 评测，70训 + 6零训评 = 76项)：
 LIST_ONLY=1 bash scripts/run_m3d_rdkit_suite.sh
 MODEL_TIER=full bash scripts/run_m3d_rdkit_suite.sh
 

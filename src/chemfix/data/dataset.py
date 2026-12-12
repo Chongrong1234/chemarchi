@@ -115,6 +115,7 @@ class PairsDataset(Dataset[dict[str, Any]]):
                 item["pos"] = item["pos_dft"]
             else:
                 item["pos"] = reconstruct_oracle_dft_pos_numpy(item["pos"], plan)
+        item.pop("pos_dft", None)
         item["plan"] = plan
         return item
 
@@ -324,6 +325,7 @@ def build_pairs_loaders(
     shard_eval: bool = True,
     split_variant: str = "default",
     input_geom: str = "rdkit",
+    eval_input_geom: str | None = None,
     train_subset_size: int = 0,
     train_subset_seed: int | None = None,
     val_cache_dir: str | None = None,
@@ -342,6 +344,7 @@ def build_pairs_loaders(
     while ``val`` evaluates on all molecules of ``val_cache_dir``.
     """
     sub_seed = seed if train_subset_seed is None else int(train_subset_seed)
+    eff_eval_geom = input_geom if eval_input_geom is None else eval_input_geom
     train_ds = PairsDataset(
         cache_dir,
         plan_dir,
@@ -364,7 +367,7 @@ def build_pairs_loaders(
             plan_dir,
             split_ids=val_split_ids,
             split_variant=split_variant,
-            input_geom=input_geom,
+            input_geom=eff_eval_geom,
             decontaminated_only=decontaminated_eval_only,
         )
 
@@ -381,7 +384,7 @@ def build_pairs_loaders(
             plan_dir,
             split_ids=test_split_ids,
             split_variant=split_variant,
-            input_geom=input_geom,
+            input_geom=eff_eval_geom,
             decontaminated_only=decontaminated_eval_only,
         )
 

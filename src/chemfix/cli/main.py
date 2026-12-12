@@ -221,7 +221,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--input-geom",
         choices=("rdkit", "dft"),
         default=None,
-        help="Input 3D geometry protocol: rdkit (default) or dft (same-recipe Oracle upper bound)",
+        help="Training 3D geometry protocol: rdkit (default) or dft (train on DFT coordinates)",
+    )
+    p_tr.add_argument(
+        "--eval-input-geom",
+        choices=("rdkit", "dft"),
+        default=None,
+        help="Val/Test 3D geometry protocol: set 'rdkit' with '--input-geom dft' for DFT-train -> RDKit-eval (defaults to --input-geom)",
     )
     p_tr.add_argument(
         "--decontaminated-eval-only",
@@ -466,6 +472,8 @@ def _resolve_experiment_config(args: argparse.Namespace) -> ExperimentConfig:
         exp_cfg.train.split_variant = args.split_variant
     if getattr(args, "input_geom", None) is not None:
         exp_cfg.train.input_geom = args.input_geom
+    if getattr(args, "eval_input_geom", None) is not None:
+        exp_cfg.train.eval_input_geom = args.eval_input_geom
     if getattr(args, "decontaminated_eval_only", False):
         exp_cfg.train.decontaminated_eval_only = True
     if getattr(args, "lora_rank", None) is not None:
@@ -578,7 +586,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
     try:
         env = describe_environment(dist_ctx.device, dist_ctx)
         logger(
-            f"[chemfix] track={exp_cfg.train.track} input_geom={exp_cfg.train.input_geom} "
+            f"[chemfix] track={exp_cfg.train.track} train_input_geom={exp_cfg.train.input_geom} "
+            f"eval_input_geom={exp_cfg.train.effective_eval_input_geom} "
             f"split_variant={exp_cfg.train.split_variant} out_dir={exp_cfg.train.out_dir}"
         )
         logger(f"[chemfix] env={env}")
@@ -635,6 +644,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
             shard_eval=True,
             split_variant=exp_cfg.train.split_variant,
             input_geom=exp_cfg.train.input_geom,
+            eval_input_geom=exp_cfg.train.effective_eval_input_geom,
             train_subset_size=exp_cfg.train.train_subset_size,
             train_subset_seed=exp_cfg.train.train_subset_seed,
             val_cache_dir=exp_cfg.train.val_cache or None,
@@ -711,6 +721,9 @@ def _cmd_train(args: argparse.Namespace) -> int:
                     "steps": result["steps"],
                     "best_step": best_eval_step,
                     "evaluated_checkpoint": eval_ckpt_tag,
+                    "input_geom": exp_cfg.train.effective_eval_input_geom,
+                    "train_input_geom": exp_cfg.train.input_geom,
+                    "eval_input_geom": exp_cfg.train.effective_eval_input_geom,
                     "train_elapsed_s": result.get("elapsed_s"),
                     "train_steps_per_sec": result.get("steps_per_sec"),
                     "n_train": len(datasets["train"]),
@@ -835,7 +848,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
             if dist_ctx.is_main:
                 arm_cfg = ExperimentConfig.from_dict(exp_cfg.to_dict())
                 arm_cfg.refine = requested_refine
-                arm_cfg.train.input_geom = args.input_geom
+                arm_cfg.train.eval_input_geom = args.input_geom
                 arm_cfg.train.split_variant = split_variant
                 arm_cfg.train.decontaminated_eval_only = decontam_eval
                 if rounds_override is not None:
@@ -865,6 +878,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
                         "evaluated_checkpoint": os.path.basename(args.checkpoint),
                         "ensemble_k": int(args.ensemble_k),
                         "input_geom": args.input_geom,
+                        "train_input_geom": exp_cfg.train.input_geom,
+                        "eval_input_geom": args.input_geom,
                         "splits": splits_out,
                     },
                 )
