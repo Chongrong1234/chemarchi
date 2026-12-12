@@ -12,10 +12,16 @@ from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from ..config import DeMolModelConfig, RefineConfig
 from ..constants import N_PLANE_TYPES
-from ..geometry.head import BasinRefineHead, ContinuousRefineHead
+from ..geometry.head import (
+    BasinRefineHead,
+    CartesianRefineHead,
+    ContinuousRefineHead,
+    active_plane_unit_mask,
+)
 from ..geometry.ic_features import bond_ic_features, bond_ic_width
 from ..geometry.ops import (
     aa_mask_from_pos,
+    angle_wrap,
     batch_torsion_cossin,
     pairwise_distance,
     shared_atom_index,
@@ -284,13 +290,26 @@ class DeMolTrack(nn.Module):
                     n_types=N_PLANE_TYPES,
                     delta_limit_deg=rcfg.delta_limit_deg,
                     step_limit_deg=rcfg.step_limit_deg,
+                    forward_mode=rcfg.forward_mode,
+                    use_stay_slot=rcfg.use_stay_slot,
+                    use_mag_offset=rcfg.use_mag_offset,
                 )
-            else:
+            elif rcfg.head_type == "cont":
                 self.refine_head = ContinuousRefineHead(
                     d_endpoint=cfg.d_atom,
                     hidden_dim=rcfg.hidden_dim,
                     step_limit_deg=rcfg.step_limit_deg,
+                    n_types=N_PLANE_TYPES,
                 )
+            else:
+                self.refine_head = CartesianRefineHead(
+                    d_atom=cfg.d_atom,
+                    hidden_dim=rcfg.hidden_dim,
+                    step_limit_angstrom=rcfg.cartesian_step_limit,
+                )
+            if cfg.use_bond_repr_in_head and rcfg.head_type != "cartesian":
+                self.bond_head_proj = nn.Linear(cfg.d_bond, 4 * cfg.d_atom, bias=False)
+                nn.init.zeros_(self.bond_head_proj.weight)
             if rcfg.delta_cond:
                 self.delta_cond_proj = nn.Linear(2, cfg.d_atom)
                 nn.init.zeros_(self.delta_cond_proj.weight)
@@ -464,26 +483,56 @@ class DeMolTrack(nn.Module):
         out: dict[str, Any] = {"h_a": h_a, "h_b": h_b}
 
         if run_refine_head and self.has_refine and plan is not None:
-            quads = plan["quads"].long()
-            quad_mask = plan["quad_mask"].bool()
-            ar = torch.arange(b, device=device).unsqueeze(1)
-            hq = torch.cat([h_a[ar, quads[..., corner].clamp_min(0)] for corner in range(4)], dim=-1)
-            if self.refine_cfg.head_type == "basin":
+            if self.refine_cfg.head_type == "cartesian":
+                out["dpos"] = self.refine_head(h_a, atom_mask)
+                out["head_info"] = {}
+            else:
+                quads = plan["quads"].long()
+                ptype = plan["quad_type"].long()
+                active_qm = active_plane_unit_mask(
+                    plan["quad_mask"].bool(), ptype, self.refine_cfg.active_plane_types
+                )
+                ar = torch.arange(b, device=device).unsqueeze(1)
+                hq = torch.cat(
+                    [h_a[ar, quads[..., corner].clamp_min(0)] for corner in range(4)], dim=-1
+                )
+                if hasattr(self, "bond_head_proj"):
+                    qu = quads[..., 1].clamp_min(0)
+                    qv = quads[..., 2].clamp_min(0)
+                    q_key = torch.minimum(qu, qv) * n + torch.maximum(qu, qv)
+                    bu = bond_idx[..., 0].clamp_min(0)
+                    bv = bond_idx[..., 1].clamp_min(0)
+                    b_key = torch.minimum(bu, bv) * n + torch.maximum(bu, bv)
+                    match = (
+                        (q_key.unsqueeze(-1) == b_key.unsqueeze(1))
+                        & bond_mask.unsqueeze(1)
+                        & active_qm.unsqueeze(-1)
+                    )
+                    hb_axis = torch.matmul(match.to(h_b.dtype), h_b)
+                    hq = hq + self.bond_head_proj(hb_axis)
+
                 with torch.no_grad():
                     cos_t, sin_t = batch_torsion_cossin(pos_in, quads)
-                dtau, head_info = self.refine_head(
-                    hq,
-                    cos_t,
-                    sin_t,
-                    plan["quad_type"].long(),
-                    plan.get("quad_ring"),
-                    gumbel_tau=gumbel_tau,
-                    unit_mask=quad_mask,
-                )
-            else:
-                dtau, head_info = self.refine_head(hq, unit_mask=quad_mask)
-            out["dtau"] = dtau
-            out["head_info"] = head_info
+                if self.refine_cfg.head_type == "basin":
+                    dtau, head_info = self.refine_head(
+                        hq,
+                        cos_t,
+                        sin_t,
+                        ptype,
+                        plan.get("quad_ring"),
+                        gumbel_tau=gumbel_tau,
+                        unit_mask=active_qm,
+                    )
+                else:
+                    dtau, head_info = self.refine_head(
+                        hq,
+                        cos_t,
+                        sin_t,
+                        ptype,
+                        unit_mask=active_qm,
+                    )
+                out["dtau"] = dtau
+                out["head_info"] = head_info
 
         if not run_refine_head or run_aux_heads:
             graph_repr = torch.cat(
@@ -572,8 +621,19 @@ class DeMolTrack(nn.Module):
                 gumbel_tau=gumbel_tau,
                 run_aux_heads=False,
             )
-            dtau = step_out["dtau"].float()
-            pos = apply_torsion_surgery(pos, plan, dtau, atom_mask)
+            if rcfg.head_type == "cartesian":
+                pos_prev = pos
+                pos = pos + step_out["dpos"].float()
+                with torch.no_grad():
+                    c0, s0 = batch_torsion_cossin(pos_prev, plan["quads"].long())
+                    c1, s1 = batch_torsion_cossin(pos, plan["quads"].long())
+                    dtau = angle_wrap(torch.atan2(s1, c1) - torch.atan2(s0, c0))
+                    dtau = dtau * plan["quad_mask"].bool().to(dtau.dtype)
+            else:
+                dtau = step_out["dtau"].float()
+                pos = apply_torsion_surgery(
+                    pos, plan, dtau, atom_mask, order_mode=rcfg.surgery_order
+                )
             pos_rounds.append(pos)
             dtau_rounds.append(dtau)
             head_rounds.append(step_out["head_info"])
@@ -584,10 +644,11 @@ class DeMolTrack(nn.Module):
             if rcfg.detach_inter_rounds and r < rounds - 1:
                 pos = pos.detach()
 
-        aa_final = aa_mask_from_pos(pos, bond_gt, atom_mask)
+        pos_for_readout = pos.detach() if (rcfg.detach_final_pos and rounds > 0) else pos
+        aa_final = aa_mask_from_pos(pos_for_readout, bond_gt, atom_mask)
         final_out = self.forward_single_pass(
             batch,
-            pos,
+            pos_for_readout,
             aa_final,
             plan=plan,
             mask_ratio=final_mask_ratio,
@@ -613,6 +674,7 @@ class DeMolTrack(nn.Module):
         missing, unexpected = self.load_state_dict(weights, strict=False)
         allowed_prefixes = (
             "refine_head.",
+            "bond_head_proj.",
             "delta_cond_proj.",
             "bond_ic_proj.",
             "basis_tors_sin.",

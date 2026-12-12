@@ -113,3 +113,49 @@ def clash_loss(
     if not bool(valid.any()):
         return viol.sum() * 0.0
     return (viol * valid).sum() / valid.sum().clamp_min(1)
+
+
+@torch.no_grad()
+def clash_violation_stats(
+    pos: torch.Tensor,
+    atom_class: torch.Tensor,
+    atom_mask: torch.Tensor,
+    spd: torch.Tensor,
+    d_min: float = 2.0,
+) -> tuple[float, int, int, int]:
+    """Return ``(hinge_sq_sum, clashing_pairs, total_pairs, clashing_mols)`` over heavy non-1-2/1-3 pairs."""
+    heavy = (atom_class > 0) & atom_mask.bool()
+    dist = pairwise_distance(pos.float())
+    n = pos.shape[1]
+    triu = torch.triu(torch.ones(n, n, dtype=torch.bool, device=pos.device), diagonal=1)
+    valid = (heavy.unsqueeze(2) & heavy.unsqueeze(1)) & triu.unsqueeze(0) & (spd.long() > 2)
+    n_total = int(valid.sum().item())
+    if n_total == 0:
+        return 0.0, 0, 0, 0
+    deficit = (float(d_min) - dist).clamp_min(0.0)
+    clashing = (deficit > 0.0) & valid
+    hinge_sq_sum = float((deficit.square() * valid).sum().item())
+    n_clash_pairs = int(clashing.sum().item())
+    n_clash_mols = int(clashing.any(dim=-1).any(dim=-1).sum().item())
+    return hinge_sq_sum, n_clash_pairs, n_total, n_clash_mols
+
+
+@torch.no_grad()
+def bond_length_drift_sums(
+    pos_final: torch.Tensor,
+    pos_init: torch.Tensor,
+    bond_idx: torch.Tensor,
+    bond_mask: torch.Tensor,
+) -> tuple[float, int]:
+    """Return ``(sum_abs_bond_len_drift_A, n_bonds)`` comparing ``pos_final`` against ``pos_init``."""
+    bm = bond_mask.bool()
+    n_bonds = int(bm.sum().item())
+    if n_bonds == 0:
+        return 0.0, 0
+    ar = torch.arange(pos_final.shape[0], device=pos_final.device).unsqueeze(1)
+    bi = bond_idx.long().clamp_min(0)
+    u, v = bi[..., 0], bi[..., 1]
+    r_init = safe_norm(pos_init.float()[ar, v] - pos_init.float()[ar, u])
+    r_fin = safe_norm(pos_final.float()[ar, v] - pos_final.float()[ar, u])
+    drift = (r_fin - r_init).abs()
+    return float(drift[bm].sum().item()), n_bonds

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from .head import (
     BasinRefineHead,
+    CartesianRefineHead,
     ContinuousRefineHead,
+    active_plane_unit_mask,
     default_centers,
     masked_basin_ce,
     masked_basin_hurdle_l1,
@@ -22,7 +24,9 @@ from .ops import (
     angle_wrap,
     batch_angle_cos,
     batch_torsion_cossin,
+    bond_length_drift_sums,
     clash_loss,
+    clash_violation_stats,
     pairwise_distance,
     safe_norm,
     shared_atom_index,
@@ -37,9 +41,11 @@ from .surgery import (
 
 __all__ = [
     "BasinRefineHead",
+    "CartesianRefineHead",
     "ContinuousRefineHead",
     "aa_mask_from_pos",
     "accumulate_delta_cond",
+    "active_plane_unit_mask",
     "angle_wrap",
     "apply_torsion_surgery",
     "atom_ic_features",
@@ -48,8 +54,10 @@ __all__ = [
     "batch_torsion_cossin",
     "bond_ic_features",
     "bond_ic_width",
+    "bond_length_drift_sums",
     "check_plan_order_torch",
     "clash_loss",
+    "clash_violation_stats",
     "default_centers",
     "masked_basin_ce",
     "masked_basin_hurdle_l1",

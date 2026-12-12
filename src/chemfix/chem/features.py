@@ -81,6 +81,67 @@ def rebuild_rdkit_mol(z: list[int] | np.ndarray, bonds: list[list[int]] | np.nda
     return mol
 
 
+def compute_scaffold_key(
+    z: list[int] | np.ndarray,
+    bonds: list[list[int]] | np.ndarray,
+    *,
+    mol: Any | None = None,
+) -> str:
+    """Compute canonical Bemis-Murcko scaffold key (RDKit primary + topological 2-core fallback).
+
+    When RDKit is available, returns ``MurckoScaffoldSmiles(includeChirality=False)``.
+    When RDKit is absent, extracts the graph-theoretic Bemis-Murcko framework by
+    iteratively pruning hydrogens and terminal degree-1 heavy substituents down to
+    the 2-core (all ring systems + inter-ring linkers), then computes a 3-round
+    Weisfeiler-Lehman canonical signature invariant to atom permutation.
+    """
+    if mol is not None:
+        try:
+            from rdkit.Chem.Scaffolds import MurckoScaffold
+
+            return str(MurckoScaffold.MurckoScaffoldSmiles(mol=mol, includeChirality=False))
+        except Exception:
+            pass
+
+    z_arr = [int(x) for x in z]
+    n = len(z_arr)
+    active = {i for i, zi in enumerate(z_arr) if zi > 1}
+    adj: dict[int, list[tuple[int, int]]] = {i: [] for i in active}
+    for b in bonds:
+        u, v = int(b[0]), int(b[1])
+        order = int(b[2]) if len(b) > 2 else 1
+        if u in active and v in active:
+            adj[u].append((v, order))
+            adj[v].append((u, order))
+
+    # Iteratively prune degree-<=1 heavy substituents to obtain the Bemis-Murcko 2-core
+    changed = True
+    while changed and active:
+        changed = False
+        leaves = [u for u in active if sum(1 for v, _ in adj[u] if v in active) <= 1]
+        if leaves:
+            for u in leaves:
+                active.discard(u)
+            changed = True
+
+    if not active:
+        return ""  # Acyclic molecules share the empty Murcko scaffold (identical to RDKit "")
+
+    labels = {
+        u: f"{z_arr[u]}:{sum(1 for v, _ in adj[u] if v in active)}"
+        for u in active
+    }
+    for _ in range(3):
+        next_labels: dict[int, str] = {}
+        for u in active:
+            nb_sigs = sorted(
+                f"{order}-{labels[v]}" for v, order in adj[u] if v in active
+            )
+            next_labels[u] = f"{labels[u]}({','.join(nb_sigs)})"
+        labels = next_labels
+    return "topo:" + "|".join(sorted(labels.values()))
+
+
 def featurize_from_record(
     z: list[int] | np.ndarray,
     pos: list[list[float]] | np.ndarray,

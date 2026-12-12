@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# One-click dataset download, shard merging, binary cache conversion, and validation.
+# One-click paired-conformation dataset download, shard merging, binary cache conversion, and validation.
 #
-# Handles QM9 (Hartree -> meV), PCQM4Mv2 (eV -> meV), and Molecule3D (7 shards, eV -> meV)
-# from ModelScope dataset repo `Fenyan557/rdk` (or pre-downloaded local files).
+# Operates directly on preprocessed (RDKit best-of-16 MMFF <-> DFT) paired JSONL(.gz) datasets:
+#   - qm9_pairs : Hartree -> meV, GotenNet/TorchMD-NET official 110k/10k/10.8k (seed=1, key-aligned) split
+#   - pcq_pairs : eV -> meV, 73,257 paired val holdout (or pcq_official 100% 3,378,606 train)
+#   - m3d_pairs : 7 shards, eV -> meV, official Molecule3D 60%/20%/20% (6:2:2) Random + Bemis-Murcko Scaffold splits
 #
 # Environment variables:
 #   DATA_ROOT        Root directory for raw pairs and converted caches (default: data)
 #   MS_REPO          ModelScope dataset repository ID (default: Fenyan557/rdk)
 #   DATASETS         Comma-separated datasets to prepare: pcq,m3d,qm9 (default: pcq,m3d,qm9)
 #   WORKERS          Multiprocessing workers for `chemfix convert` (default: 16)
+#   QM9_SPLIT_MODE   QM9 split protocol: qm9_goten | qm9 | record | file (default: qm9_goten)
+#   PCQ_SPLIT_MODE   PCQ split protocol: pcq | pcq_official | record | file (default: pcq)
+#   M3D_SPLIT_MODE   M3D split protocol: m3d_random | record | file (default: m3d_random)
+#   QM9_SPLIT_FILE   Optional official GotenNet splits.npz / .json path for QM9
+#   M3D_SPLIT_FILE   Optional official Molecule3D random_split_inds.json path
+#   SAVE_ORACLE_POS  1 to materialize pos_dft.npy on disk (default: 0; reconstructed on-the-fly if 0)
 #   AUTO_DOWNLOAD    1 to auto-download missing raw files via modelscope CLI (default: 1)
 #   FORCE_RECONVERT  1 to overwrite existing converted caches/plans (default: 0)
 #   ALLOW_NO_RDKIT   1 to allow pure-NumPy fallback when RDKit is absent (default: 0)
@@ -23,6 +31,12 @@ DATA_ROOT="${DATA_ROOT:-data}"
 MS_REPO="${MS_REPO:-Fenyan557/rdk}"
 DATASETS="${DATASETS:-pcq,m3d,qm9}"
 WORKERS="${WORKERS:-16}"
+QM9_SPLIT_MODE="${QM9_SPLIT_MODE:-qm9_goten}"
+PCQ_SPLIT_MODE="${PCQ_SPLIT_MODE:-pcq}"
+M3D_SPLIT_MODE="${M3D_SPLIT_MODE:-m3d_random}"
+QM9_SPLIT_FILE="${QM9_SPLIT_FILE:-}"
+M3D_SPLIT_FILE="${M3D_SPLIT_FILE:-}"
+SAVE_ORACLE_POS="${SAVE_ORACLE_POS:-0}"
 AUTO_DOWNLOAD="${AUTO_DOWNLOAD:-1}"
 FORCE_RECONVERT="${FORCE_RECONVERT:-0}"
 ALLOW_NO_RDKIT="${ALLOW_NO_RDKIT:-0}"
@@ -54,9 +68,31 @@ download_from_modelscope() {
 prepare_single_dataset() {
   local ds="$1"
   local gap_unit=""
+  local split_flags=()
   case "${ds}" in
-    qm9) gap_unit="ha" ;;
-    pcq|m3d) gap_unit="ev" ;;
+    qm9)
+      gap_unit="ha"
+      if [[ -n "${QM9_SPLIT_FILE}" ]]; then
+        split_flags+=( --split-mode file --split-file "${QM9_SPLIT_FILE}" )
+      else
+        split_flags+=( --split-mode "${QM9_SPLIT_MODE}" )
+      fi
+      ;;
+    pcq)
+      gap_unit="ev"
+      split_flags+=( --split-mode "${PCQ_SPLIT_MODE}" )
+      if [[ "${PCQ_SPLIT_MODE}" == "pcq_official" ]]; then
+        split_flags+=( --also-internal-val )
+      fi
+      ;;
+    m3d)
+      gap_unit="ev"
+      if [[ -n "${M3D_SPLIT_FILE}" ]]; then
+        split_flags+=( --split-mode file --split-file "${M3D_SPLIT_FILE}" --also-scaffold-split )
+      else
+        split_flags+=( --split-mode "${M3D_SPLIT_MODE}" --also-scaffold-split )
+      fi
+      ;;
     *)
       echo "[ERROR] Unknown dataset '${ds}'. Supported: pcq, m3d, qm9." >&2
       exit 1
@@ -69,12 +105,14 @@ prepare_single_dataset() {
   local plans_dir="${DATA_ROOT}/${ds}_pairs_plans"
 
   if [[ "${FORCE_RECONVERT}" != "1" && -f "${cache_dir}/index.npy" && -f "${plans_dir}/quad_atoms.npy" ]]; then
-    echo "== [SKIP] ${ds}: converted cache & surgery plans already ready (${cache_dir}) =="
-    return 0
+    if [[ "${ds}" != "m3d" || -f "${cache_dir}/split_scaffold.npy" ]]; then
+      echo "== [SKIP] ${ds}: converted cache & surgery plans already ready (${cache_dir}) =="
+      return 0
+    fi
   fi
 
   if [[ "${ds}" == "m3d" ]]; then
-    # Molecule3D is stored on ModelScope as 7 gzip shards: train0.jsonl.gz .. train6.jsonl.gz.
+    # Molecule3D paired dataset is stored on ModelScope as 7 gzip shards: train0.jsonl.gz .. train6.jsonl.gz.
     if [[ ! -f "${raw_file}" ]]; then
       shopt -s nullglob
       local shards=( "${raw_dir}"/train[0-9]*.jsonl.gz )
@@ -104,9 +142,21 @@ prepare_single_dataset() {
     exit 1
   fi
 
+  if [[ "${ds}" == "qm9" && ! -f "${raw_dir}/qm9_all_targets.npz" && "${AUTO_DOWNLOAD}" == "1" ]]; then
+    echo "== [complete-targets] Fetching & verifying all 12 QM9 property tasks =="
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/complete_dataset_targets.py" --data-root "${DATA_ROOT}" --skip-m3d
+  fi
+  if [[ "${ds}" == "m3d" && ! -f "${raw_dir}/m3d_all_targets.npz" && "${AUTO_DOWNLOAD}" == "1" ]]; then
+    echo "== [complete-targets] Fetching & verifying all 4 Molecule3D property tasks =="
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/complete_dataset_targets.py" --data-root "${DATA_ROOT}" --skip-qm9
+  fi
+
   local conv_extra=()
   if [[ "${ALLOW_NO_RDKIT}" == "1" ]]; then
     conv_extra+=( --allow-no-rdkit )
+  fi
+  if [[ "${SAVE_ORACLE_POS}" == "1" ]]; then
+    conv_extra+=( --save-oracle-pos )
   fi
 
   echo "== [convert] ${ds}: ${raw_file} -> ${cache_dir} + ${plans_dir} (unit=${gap_unit}, workers=${WORKERS}) =="
@@ -117,12 +167,19 @@ prepare_single_dataset() {
     --gap-unit "${gap_unit}" \
     --workers "${WORKERS}" \
     --stats-out "${cache_dir}/convert_stats.json" \
+    ${split_flags[@]+"${split_flags[@]}"} \
     ${conv_extra[@]+"${conv_extra[@]}"}
 
   echo "== [validate] ${ds}: verifying binary integrity & SO(3) depth order =="
   "${PYTHON_BIN}" -m chemfix validate \
     --cache "${cache_dir}" \
     --plans "${plans_dir}"
+
+  echo "== [audit-leakage] ${ds}: verifying split disjointness & zero leakage =="
+  "${PYTHON_BIN}" "${REPO_ROOT}/scripts/audit_zero_leakage.py" \
+    --data-root "${DATA_ROOT}" \
+    --datasets "${ds}" \
+    --skip-raw
 }
 
 IFS=',' read -r -a DS_LIST <<< "${DATASETS}"
@@ -131,5 +188,14 @@ for raw_ds in "${DS_LIST[@]}"; do
   [[ -z "${ds}" ]] && continue
   prepare_single_dataset "${ds}"
 done
+
+if [[ ",${DATASETS}," == *",pcq,"* ]] && { [[ ",${DATASETS}," == *",m3d,"* ]] || [[ ",${DATASETS}," == *",qm9,"* ]]; }; then
+  echo "== [cross-decontamination] Building PCQM4Mv2 -> M3D/QM9 zero-leakage evaluation masks =="
+  "${PYTHON_BIN}" "${REPO_ROOT}/scripts/audit_zero_leakage.py" \
+    --data-root "${DATA_ROOT}" \
+    --datasets "${DATASETS}" \
+    --out-json "${DATA_ROOT}/leakage_audit.json" \
+    --out-md "${DATA_ROOT}/leakage_audit.md"
+fi
 
 echo "== [prepare_all_data] All requested datasets (${DATASETS}) are converted and validated. =="

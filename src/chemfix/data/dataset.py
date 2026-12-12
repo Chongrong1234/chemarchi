@@ -11,6 +11,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset, Sampler
 from torch.utils.data.distributed import DistributedSampler
 
+from ..chem.dihedral import reconstruct_oracle_dft_pos_numpy
 from ..chem.graph import pairwise_distances
 from ..constants import ATOM_MASK_CUTOFF_ANGSTROM, N_TARGETS
 from .cache_io import (
@@ -22,6 +23,18 @@ from .cache_io import (
 )
 
 
+def _resolve_split_stem(split_variant: str) -> str:
+    v = split_variant.strip()
+    low = v.lower()
+    if low in ("", "default", "random", "split"):
+        return "split"
+    if low in ("scaffold", "m3d_scaffold", "split_scaffold"):
+        return "split_scaffold"
+    if low in ("internal_val", "paired_val", "split_internal_val"):
+        return "split_internal_val"
+    return v
+
+
 class PairsDataset(Dataset[dict[str, Any]]):
     """Single-dataset memory-mapped reader yielding molecule features + surgery plan."""
 
@@ -30,11 +43,21 @@ class PairsDataset(Dataset[dict[str, Any]]):
         cache_dir: str,
         plan_dir: str,
         split_ids: tuple[int, ...] = (0,),
+        *,
+        split_variant: str = "default",
+        input_geom: str = "rdkit",
+        subset_size: int = 0,
+        subset_seed: int = 42,
+        decontaminated_only: bool = False,
     ) -> None:
         super().__init__()
+        if input_geom not in ("rdkit", "dft"):
+            raise ValueError(f"input_geom must be 'rdkit' or 'dft', got {input_geom!r}")
         self.cache_dir = cache_dir
         self.plan_dir = plan_dir
-        self.arrays = load_cache_arrays(cache_dir)
+        self.input_geom = input_geom
+        self.split_stem = _resolve_split_stem(split_variant)
+        self.arrays = load_cache_arrays(cache_dir, split_name=self.split_stem)
         self.plans = load_plan_arrays(plan_dir)
 
         n_cache = len(self.arrays["index"])
@@ -55,9 +78,30 @@ class PairsDataset(Dataset[dict[str, Any]]):
         if "split" in self.arrays:
             split = np.asarray(self.arrays["split"])
             mask = np.isin(split, np.asarray(split_ids, dtype=split.dtype))
-            self.rows = np.flatnonzero(mask)
+            rows = np.flatnonzero(mask)
         else:
-            self.rows = np.arange(n_cache, dtype=np.int64)
+            rows = np.arange(n_cache, dtype=np.int64)
+
+        if decontaminated_only:
+            import os
+
+            dec_path = os.path.join(cache_dir, "decontaminated_mask.npy")
+            if not os.path.isfile(dec_path):
+                raise FileNotFoundError(
+                    f"decontaminated_only=True requires {dec_path!r}; run `chemfix audit-leakage` first."
+                )
+            dec_mask = np.asarray(np.load(dec_path, mmap_mode="r"), dtype=bool)
+            if len(dec_mask) != n_cache:
+                raise ValueError(
+                    f"decontaminated_mask.npy length ({len(dec_mask)}) != cache size ({n_cache})."
+                )
+            rows = rows[dec_mask[rows]]
+
+        if subset_size > 0 and len(rows) > subset_size:
+            rng = np.random.default_rng(subset_seed)
+            chosen = np.sort(rng.choice(len(rows), size=int(subset_size), replace=False))
+            rows = rows[chosen]
+        self.rows = rows
 
     def __len__(self) -> int:
         return int(self.rows.shape[0])
@@ -65,12 +109,18 @@ class PairsDataset(Dataset[dict[str, Any]]):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         row = int(self.rows[idx])
         item = read_cache_row(self.arrays, row)
-        item["plan"] = read_plan_row(self.plans, row)
+        plan = read_plan_row(self.plans, row)
+        if self.input_geom == "dft":
+            if "pos_dft" in item:
+                item["pos"] = item["pos_dft"]
+            else:
+                item["pos"] = reconstruct_oracle_dft_pos_numpy(item["pos"], plan)
+        item["plan"] = plan
         return item
 
     def target_matrix(self) -> np.ndarray:
-        """Return ``(N_split, N_TARGETS)`` target array for standardization."""
-        return np.asarray(self.arrays["targets"], dtype=np.float32)[self.rows]
+        """Return ``(N_split, N_TARGETS)`` float64 target array for zero-loss standardization."""
+        return np.asarray(self.arrays["targets"], dtype=np.float64)[self.rows]
 
     def close(self) -> None:
         close_mmap_dict(self.arrays)
@@ -141,14 +191,14 @@ def collate_molecules(items: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
     bb_mask = np.zeros((b, m_max, m_max), dtype=bool)
     ab_mask = np.zeros((b, n_max, m_max), dtype=bool)
 
-    targets = np.full((b, N_TARGETS), np.nan, dtype=np.float32)
+    targets = np.full((b, N_TARGETS), np.nan, dtype=np.float64)
     mol_index = np.zeros(b, dtype=np.int64)
 
     for k, it in enumerate(items):
         n = int(it["n"])
         m = int(it["m"])
         mol_index[k] = int(it["index"])
-        tgt = np.asarray(it["targets"], dtype=np.float32)
+        tgt = np.asarray(it["targets"], dtype=np.float64)
         targets[k, : min(N_TARGETS, tgt.shape[0])] = tgt[:N_TARGETS]
 
         if n > 0:
@@ -272,23 +322,72 @@ def build_pairs_loaders(
     rank: int = 0,
     world_size: int = 1,
     shard_eval: bool = True,
+    split_variant: str = "default",
+    input_geom: str = "rdkit",
+    train_subset_size: int = 0,
+    train_subset_seed: int | None = None,
+    val_cache_dir: str | None = None,
+    val_plan_dir: str | None = None,
+    test_cache_dir: str | None = None,
+    test_plan_dir: str | None = None,
     train_split_ids: tuple[int, ...] = (0,),
     val_split_ids: tuple[int, ...] = (1,),
     test_split_ids: tuple[int, ...] = (2,),
+    decontaminated_eval_only: bool = False,
 ) -> tuple[dict[str, PairsDataset], dict[str, DataLoader[dict[str, Any]]]]:
-    """Build single-dataset train/val/test DataLoaders with full DDP shard support.
+    """Build single-dataset or external-split train/val/test DataLoaders with full DDP shard support.
 
-    When ``world_size > 1``:
-    - ``train`` uses ``DistributedSampler`` (equal batch count across all ranks so
-      DDP gradient all-reduce step counts stay strictly aligned).
-    - ``val`` and ``test`` use ``DistributedEvalSampler`` when ``shard_eval=True``
-      so each rank evaluates a disjoint ``1 / world_size`` slice with zero duplicate
-      padding (``ClosedLoopTrainer.evaluate`` aggregates exact sums via ``all_reduce``).
+    When ``val_cache_dir`` & ``val_plan_dir`` are provided (e.g. Official OGB-LSC PCQM4Mv2
+    ``valid`` 73,545 SMILES cache), ``train`` uses 100% of ``cache_dir``'s training split
+    while ``val`` evaluates on all molecules of ``val_cache_dir``.
     """
-    train_ds = PairsDataset(cache_dir, plan_dir, split_ids=train_split_ids)
-    val_ds = PairsDataset(cache_dir, plan_dir, split_ids=val_split_ids)
-    test_ds = PairsDataset(cache_dir, plan_dir, split_ids=test_split_ids)
+    sub_seed = seed if train_subset_seed is None else int(train_subset_seed)
+    train_ds = PairsDataset(
+        cache_dir,
+        plan_dir,
+        split_ids=train_split_ids,
+        split_variant=split_variant,
+        input_geom=input_geom,
+        subset_size=train_subset_size,
+        subset_seed=sub_seed,
+    )
+    if val_cache_dir and val_plan_dir:
+        val_ds = PairsDataset(
+            val_cache_dir,
+            val_plan_dir,
+            split_ids=(0, 1, 2),
+            input_geom="rdkit",
+        )
+    else:
+        val_ds = PairsDataset(
+            cache_dir,
+            plan_dir,
+            split_ids=val_split_ids,
+            split_variant=split_variant,
+            input_geom=input_geom,
+            decontaminated_only=decontaminated_eval_only,
+        )
 
+    if test_cache_dir and test_plan_dir:
+        test_ds = PairsDataset(
+            test_cache_dir,
+            test_plan_dir,
+            split_ids=(0, 1, 2),
+            input_geom="rdkit",
+        )
+    else:
+        test_ds = PairsDataset(
+            cache_dir,
+            plan_dir,
+            split_ids=test_split_ids,
+            split_variant=split_variant,
+            input_geom=input_geom,
+            decontaminated_only=decontaminated_eval_only,
+        )
+
+    non_empty = next((ds for ds in (train_ds, val_ds, test_ds) if len(ds) > 0), train_ds)
+    if len(train_ds) == 0:
+        train_ds = non_empty
     if len(val_ds) == 0:
         val_ds = train_ds
     if len(test_ds) == 0:
@@ -342,7 +441,7 @@ def build_pairs_loaders(
         "train": DataLoader(
             train_ds,
             batch_size=batch_size,
-            shuffle=(train_sampler is None),
+            shuffle=(train_sampler is None and len(train_ds) > 0),
             sampler=train_sampler,
             generator=generator,
             drop_last=loader_drop_last,

@@ -14,8 +14,16 @@ from ..constants import (
     CACHE_ARRAYS,
     DEFAULT_TEST_SIZE,
     DEFAULT_VAL_SIZE,
+    M3D_OFFICIAL_TEST_FRAC,
+    M3D_OFFICIAL_VAL_FRAC,
+    M3D_SCAFFOLD_TEST_FRAC,
+    M3D_SCAFFOLD_VAL_FRAC,
     N_TARGETS,
+    PCQ_INTERNAL_VAL_SIZE,
     PLAN_ARRAYS,
+    QM9_GOTEN_SEED,
+    QM9_TRAIN_SIZE,
+    QM9_VAL_SIZE,
 )
 
 
@@ -34,6 +42,279 @@ def make_split(
     split[perm[:n_val]] = 1
     split[perm[n_val : n_val + n_test]] = 2
     return split
+
+
+def make_goten_qm9_split(
+    n_molecules: int,
+    seed: int = QM9_GOTEN_SEED,
+    train_size: int = QM9_TRAIN_SIZE,
+    val_size: int = QM9_VAL_SIZE,
+) -> np.ndarray:
+    """Exact GotenNet / TorchMD-NET / SchNet QM9 split (110k train / 10k val / remainder test).
+
+    Bit-identical to ``gotennet.datamodules.components.utils.train_val_test_split``
+    when ``n_molecules == 130_831`` and ``seed == 1``, guaranteeing zero train/test
+    data leakage when evaluating or warm-starting official HuggingFace GotenNet weights.
+    """
+    split = np.zeros(n_molecules, dtype=np.int8)
+    if n_molecules <= 0 or (train_size + val_size) >= n_molecules:
+        return split
+    idxs = np.arange(n_molecules, dtype=np.int64)
+    perm = np.random.default_rng(seed).permutation(idxs)
+    split[perm[:train_size]] = 0
+    split[perm[train_size : train_size + val_size]] = 1
+    split[perm[train_size + val_size :]] = 2
+    return split
+
+
+def make_scaffold_split(
+    scaffold_keys: Sequence[str],
+    seed: int = 42,
+    val_frac: float = M3D_SCAFFOLD_VAL_FRAC,
+    test_frac: float = M3D_SCAFFOLD_TEST_FRAC,
+) -> np.ndarray:
+    """Deterministic Bemis-Murcko / topological OOD scaffold split (0=train, 1=val, 2=test).
+
+    Guarantees zero scaffold overlap across train, val, and test splits. Follows the
+    Molecule3D / OGB convention of sorting scaffold buckets largest-first (with a
+    seeded tie-breaker for equal-sized buckets) and filling train -> val -> test.
+    """
+    n = len(scaffold_keys)
+    split = np.zeros(n, dtype=np.int8)
+    if n < 3:
+        return split
+
+    buckets: dict[str, list[int]] = {}
+    for idx, key in enumerate(scaffold_keys):
+        buckets.setdefault(str(key), []).append(idx)
+
+    if len(buckets) < 3:
+        # Degenerate case (<3 distinct scaffolds in a tiny synthetic set): fall back to random
+        n_val = max(1, int(round(n * val_frac)))
+        n_test = max(1, int(round(n * test_frac)))
+        return make_split(n, seed=seed, n_val=n_val, n_test=n_test)
+
+    rng = np.random.default_rng(seed)
+    unique_keys = sorted(buckets.keys())
+    tie_ranks = {k: float(r) for k, r in zip(unique_keys, rng.random(len(unique_keys)))}
+    ordered_groups = sorted(
+        (buckets[k] for k in unique_keys),
+        key=lambda grp: (-len(grp), tie_ranks[str(scaffold_keys[grp[0]])]),
+    )
+
+    train_frac = max(0.0, 1.0 - float(val_frac) - float(test_frac))
+    train_cutoff = int(round(n * train_frac))
+    val_cutoff = int(round(n * float(val_frac)))
+
+    n_train = 0
+    n_val = 0
+    total_groups = len(ordered_groups)
+    for g_idx, grp in enumerate(ordered_groups):
+        rem_groups = total_groups - 1 - g_idx
+        if (n_train + len(grp) <= train_cutoff or n_train == 0) and rem_groups >= 2:
+            for row_i in grp:
+                split[row_i] = 0
+            n_train += len(grp)
+        elif (n_val + len(grp) <= val_cutoff or n_val == 0) and rem_groups >= 1:
+            for row_i in grp:
+                split[row_i] = 1
+            n_val += len(grp)
+        else:
+            for row_i in grp:
+                split[row_i] = 2
+    return split
+
+
+def load_external_split(split_file: str, mol_indices: np.ndarray) -> np.ndarray:
+    """Load official train/val/test split assignments from ``.npy``, ``.npz``, or ``.json``."""
+    n = int(len(mol_indices))
+    if not os.path.isfile(split_file):
+        raise FileNotFoundError(f"External split file not found: {split_file}")
+
+    low = split_file.lower()
+    if low.endswith(".npy"):
+        arr = np.asarray(np.load(split_file), dtype=np.int8)
+        if len(arr) == n:
+            return arr
+        max_idx = int(mol_indices.max()) if n > 0 else -1
+        if len(arr) > max_idx >= 0:
+            return arr[mol_indices].astype(np.int8)
+        raise ValueError(
+            f"External split .npy length ({len(arr)}) incompatible with cache size ({n})."
+        )
+
+    split_map: Mapping[str, Any]
+    if low.endswith(".npz"):
+        npz = np.load(split_file, allow_pickle=False)
+        split_map = {k: npz[k].tolist() for k in npz.files}
+    else:
+        with open(split_file, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, list):
+            arr = np.asarray(raw, dtype=np.int8)
+            if len(arr) != n:
+                raise ValueError(f"JSON split list length ({len(arr)}) != cache size ({n}).")
+            return arr
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Unsupported JSON split format in {split_file!r}")
+        split_map = raw
+
+    id_to_row = {int(mid): row_i for row_i, mid in enumerate(mol_indices.tolist())}
+    split = np.zeros(n, dtype=np.int8)
+    assigned = 0
+    key_aliases = {
+        0: ("train", "idx_train", "train_idx"),
+        1: ("val", "valid", "validation", "idx_val", "val_idx"),
+        2: ("test", "test_dev", "test-dev", "idx_test", "test_idx"),
+    }
+    for split_id, names in key_aliases.items():
+        for name in names:
+            if name in split_map:
+                for item_id in split_map[name]:
+                    idx_int = int(item_id)
+                    if idx_int in id_to_row:
+                        split[id_to_row[idx_int]] = split_id
+                        assigned += 1
+                    elif 0 <= idx_int < n:
+                        split[idx_int] = split_id
+                        assigned += 1
+                break
+    if assigned == 0 and n > 0:
+        raise ValueError(f"External split {split_file!r} matched 0 molecules in cache.")
+    return split
+
+
+def resolve_dataset_split(
+    n_molecules: int,
+    *,
+    split_mode: str = "qm9",
+    seed: int = 42,
+    mol_indices: np.ndarray | None = None,
+    record_splits: Sequence[int | None] | None = None,
+    scaffold_keys: Sequence[str] | None = None,
+    split_file: str | None = None,
+    n_val_override: int | None = None,
+    n_test_override: int | None = None,
+) -> np.ndarray:
+    """Resolve train/val/test ``split.npy`` according to dataset benchmark protocol."""
+    mode = split_mode.strip().lower()
+    if n_val_override is not None or n_test_override is not None:
+        return make_split(
+            n_molecules,
+            seed=seed,
+            n_val=DEFAULT_VAL_SIZE if n_val_override is None else int(n_val_override),
+            n_test=DEFAULT_TEST_SIZE if n_test_override is None else int(n_test_override),
+        )
+
+    if mode == "auto":
+        if split_file:
+            mode = "file"
+        elif record_splits and all(s is not None for s in record_splits):
+            mode = "record"
+        else:
+            mode = "qm9"
+
+    if mode == "file":
+        if not split_file:
+            raise ValueError("split_mode='file' requires split_file")
+        idx_arr = (
+            np.arange(n_molecules, dtype=np.int64)
+            if mol_indices is None
+            else np.asarray(mol_indices, dtype=np.int64)
+        )
+        return load_external_split(split_file, idx_arr)
+
+    if mode == "record":
+        if not record_splits or any(s is None for s in record_splits):
+            raise ValueError("split_mode='record' requires every JSONL record to carry 'split'")
+        return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+
+    if mode in ("scaffold", "m3d_scaffold"):
+        if scaffold_keys is None:
+            raise ValueError(f"split_mode={mode!r} requires scaffold_keys")
+        return make_scaffold_split(scaffold_keys, seed=seed)
+
+    if mode == "qm9_goten":
+        if record_splits and all(s is not None for s in record_splits):
+            return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+        if split_file:
+            idx_arr = (
+                np.arange(n_molecules, dtype=np.int64)
+                if mol_indices is None
+                else np.asarray(mol_indices, dtype=np.int64)
+            )
+            return load_external_split(split_file, idx_arr)
+        eff_seed = QM9_GOTEN_SEED if seed == 42 else seed
+        qm9_official_total = 130_831
+        qm9_raw_gdb9_total = 133_885
+        if (
+            mol_indices is not None
+            and 100_000 <= n_molecules <= qm9_raw_gdb9_total
+            and int(np.min(mol_indices)) >= 0
+            and int(np.max(mol_indices)) < qm9_raw_gdb9_total
+            and len(np.unique(mol_indices)) == n_molecules
+        ):
+            if int(np.max(mol_indices)) >= qm9_official_total:
+                from .leakage import resolve_qm9_goten_zero_leakage_split
+
+                return resolve_qm9_goten_zero_leakage_split(
+                    mol_indices, seed=eff_seed, force_raw_gdb9=True
+                )
+            ref_split = make_goten_qm9_split(qm9_official_total, seed=eff_seed)
+            return ref_split[np.asarray(mol_indices, dtype=np.int64)]
+        if n_molecules > (QM9_TRAIN_SIZE + QM9_VAL_SIZE):
+            return make_goten_qm9_split(n_molecules, seed=eff_seed)
+        if n_molecules >= 10:
+            n_tr = max(2, int(round(n_molecules * (110_000 / 130_831))))
+            n_va = max(1, int(round(n_molecules * (10_000 / 130_831))))
+            return make_goten_qm9_split(n_molecules, seed=eff_seed, train_size=n_tr, val_size=n_va)
+        return np.zeros(n_molecules, dtype=np.int8)
+
+    if mode == "qm9":
+        if record_splits and all(s is not None for s in record_splits):
+            return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+        if n_molecules > (QM9_TRAIN_SIZE + QM9_VAL_SIZE):
+            return make_goten_qm9_split(n_molecules, seed=seed)
+        return make_split(n_molecules, seed=seed, n_val=DEFAULT_VAL_SIZE, n_test=DEFAULT_TEST_SIZE)
+
+    if mode == "pcq_official":
+        # Official OGB-LSC PCQM4Mv2 training set: 100% of the 3,378,606 DFT-paired molecules
+        # are used for training; evaluation runs on the external 73,545 official OGB valid set.
+        if record_splits and all(s is not None for s in record_splits):
+            return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+        return np.zeros(n_molecules, dtype=np.int8)
+
+    if mode == "pcq":
+        if record_splits and all(s is not None for s in record_splits):
+            return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+        if n_molecules > PCQ_INTERNAL_VAL_SIZE:
+            return make_split(n_molecules, seed=seed, n_val=PCQ_INTERNAL_VAL_SIZE, n_test=0)
+        if n_molecules >= 10:
+            n_val = max(1, int(round(n_molecules * 0.1)))
+            return make_split(n_molecules, seed=seed, n_val=n_val, n_test=0)
+        return np.zeros(n_molecules, dtype=np.int8)
+
+    if mode in ("m3d", "m3d_random"):
+        # Official Molecule3D protocol (Xu et al., NeurIPS 2021; GotenNet, ICLR 2025): 60% / 20% / 20%
+        if record_splits and all(s is not None for s in record_splits):
+            return np.asarray([int(s) for s in record_splits], dtype=np.int8)  # type: ignore[arg-type]
+        if split_file:
+            idx_arr = (
+                np.arange(n_molecules, dtype=np.int64)
+                if mol_indices is None
+                else np.asarray(mol_indices, dtype=np.int64)
+            )
+            return load_external_split(split_file, idx_arr)
+        if n_molecules >= 10:
+            n_val = max(1, int(round(n_molecules * M3D_OFFICIAL_VAL_FRAC)))
+            n_test = max(1, int(round(n_molecules * M3D_OFFICIAL_TEST_FRAC)))
+            return make_split(n_molecules, seed=seed, n_val=n_val, n_test=n_test)
+        return np.zeros(n_molecules, dtype=np.int8)
+
+    raise ValueError(
+        f"Unsupported split_mode {split_mode!r}; choose from "
+        "('auto', 'qm9', 'qm9_goten', 'pcq', 'pcq_official', 'm3d_random', 'm3d_scaffold', 'scaffold', 'record', 'file')"
+    )
 
 
 def write_cache(rows: Sequence[Mapping[str, Any]], out_dir: str) -> dict[str, Any]:
@@ -56,6 +337,8 @@ def write_cache(rows: Sequence[Mapping[str, Any]], out_dir: str) -> dict[str, An
     }
     targets_list: list[np.ndarray] = []
     index_list: list[int] = []
+    pos_dft_list: list[np.ndarray] = []
+    has_all_pos_dft = bool(rows) and all(row.get("pos_dft") is not None for row in rows)
     offs: dict[str, list[int]] = {
         k: [0] for k in ("atom", "bond", "spd", "spd_line", "line")
     }
@@ -68,13 +351,15 @@ def write_cache(rows: Sequence[Mapping[str, Any]], out_dir: str) -> dict[str, An
         acc["atom_class"].append(feats.atom_class.astype(np.int8))
         acc["atom_fields"].append(feats.atom_fields.astype(np.int8))
         acc["pos"].append(feats.pos.astype(np.float32))
+        if has_all_pos_dft:
+            pos_dft_list.append(np.asarray(row["pos_dft"], dtype=np.float32))
         acc["bond_pairs"].append(feats.bond_pairs.astype(np.int16))
         acc["bond_fields"].append(feats.bond_fields.astype(np.int8))
         acc["bond_class"].append(feats.bond_class.astype(np.int8))
         acc["spd"].append(feats.spd.astype(np.int8).ravel())
         acc["spd_line"].append(feats.spd_line.astype(np.int8).ravel())
         acc["line_shared"].append(feats.line_shared.astype(np.int16).ravel())
-        targets_list.append(np.asarray(row["targets"], dtype=np.float32))
+        targets_list.append(np.asarray(row["targets"], dtype=np.float64))
         index_list.append(int(row["index"]))
         offs["atom"].append(offs["atom"][-1] + n)
         offs["bond"].append(offs["bond"][-1] + m)
@@ -105,13 +390,15 @@ def write_cache(rows: Sequence[Mapping[str, Any]], out_dir: str) -> dict[str, An
         "targets": (
             np.stack(targets_list)
             if targets_list
-            else np.zeros((0, N_TARGETS), dtype=np.float32)
+            else np.zeros((0, N_TARGETS), dtype=np.float64)
         ),
         "index": np.asarray(index_list, dtype=np.int64),
     }
 
     for name, arr in arrays.items():
         np.save(os.path.join(out_dir, f"{name}.npy"), arr)
+    if has_all_pos_dft and pos_dft_list:
+        np.save(os.path.join(out_dir, "pos_dft.npy"), np.concatenate(pos_dft_list))
 
     stats = {
         "n_molecules": len(index_list),
@@ -119,6 +406,7 @@ def write_cache(rows: Sequence[Mapping[str, Any]], out_dir: str) -> dict[str, An
         "n_bonds": int(arrays["bond_offsets"][-1]),
         "max_atoms": int(np.diff(arrays["atom_offsets"]).max()) if index_list else 0,
         "max_bonds": int(np.diff(arrays["bond_offsets"]).max()) if index_list else 0,
+        "has_pos_dft": has_all_pos_dft,
     }
     with open(os.path.join(out_dir, "cache_stats.json"), "w", encoding="utf-8") as fh:
         json.dump(stats, fh, indent=2)
@@ -171,8 +459,8 @@ def write_plans(rows: Sequence[Mapping[str, Any]], out_dir: str) -> None:
         np.save(os.path.join(out_dir, f"{name}.npy"), arr)
 
 
-def load_cache_arrays(cache_dir: str) -> dict[str, np.ndarray]:
-    """Memory-map all required cache arrays from ``cache_dir``."""
+def load_cache_arrays(cache_dir: str, *, split_name: str = "split") -> dict[str, np.ndarray]:
+    """Memory-map all required cache arrays (and optional ``split`` / ``pos_dft``) from ``cache_dir``."""
     missing = [
         name for name in CACHE_ARRAYS if not os.path.exists(os.path.join(cache_dir, f"{name}.npy"))
     ]
@@ -182,9 +470,17 @@ def load_cache_arrays(cache_dir: str) -> dict[str, np.ndarray]:
         name: np.load(os.path.join(cache_dir, f"{name}.npy"), mmap_mode="r")
         for name in CACHE_ARRAYS
     }
-    split_path = os.path.join(cache_dir, "split.npy")
+    stem = split_name[:-4] if split_name.endswith(".npy") else split_name
+    split_path = os.path.join(cache_dir, f"{stem}.npy")
     if os.path.exists(split_path):
         arrays["split"] = np.load(split_path, mmap_mode="r")
+    elif stem != "split":
+        raise FileNotFoundError(
+            f"Requested split file {split_path!r} does not exist in cache directory {cache_dir!r}."
+        )
+    pos_dft_path = os.path.join(cache_dir, "pos_dft.npy")
+    if os.path.exists(pos_dft_path):
+        arrays["pos_dft"] = np.load(pos_dft_path, mmap_mode="r")
     return arrays
 
 
@@ -211,7 +507,7 @@ def read_cache_row(arrays: Mapping[str, np.ndarray], row: int) -> dict[str, Any]
 
     n = a1 - a0
     m = b1 - b0
-    return {
+    out = {
         "index": int(arrays["index"][row]),
         "n": n,
         "m": m,
@@ -225,8 +521,11 @@ def read_cache_row(arrays: Mapping[str, np.ndarray], row: int) -> dict[str, Any]
         "spd": np.asarray(arrays["spd"][s0:s1], dtype=np.int64).reshape(n, n),
         "spd_line": np.asarray(arrays["spd_line"][sl0:sl1], dtype=np.int64).reshape(m, m),
         "line_shared": np.asarray(arrays["line_shared"][ls0:ls1], dtype=np.int64).reshape(m, m),
-        "targets": np.asarray(arrays["targets"][row], dtype=np.float32),
+        "targets": np.asarray(arrays["targets"][row], dtype=np.float64),
     }
+    if "pos_dft" in arrays:
+        out["pos_dft"] = np.asarray(arrays["pos_dft"][a0:a1], dtype=np.float32)
+    return out
 
 
 def read_plan_row(arrays: Mapping[str, np.ndarray], row: int) -> dict[str, Any]:

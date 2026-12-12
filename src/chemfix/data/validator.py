@@ -38,6 +38,7 @@ def validate_pairs_cache(
     plan_dir: str,
     *,
     sample_size: int = 200,
+    allow_unlabeled: bool = False,
     verbose: bool = True,
 ) -> ValidationReport:
     """Verify binary layout, label domains, physical units, and SO(3) execution order."""
@@ -78,20 +79,36 @@ def validate_pairs_cache(
         gap_mean = gap_min = gap_max = float("nan")
         if n_mol > 0:
             gap = np.asarray(ca["targets"][:, GAP_TARGET_INDEX], dtype=np.float64)
-            _require(bool(np.isfinite(gap).all()), "targets[:, 4] (gap) contains NaN/Inf")
-            gap_mean = float(np.nanmean(gap))
-            gap_min = float(np.nanmin(gap))
-            gap_max = float(np.nanmax(gap))
-            _require(
-                500.0 < gap_mean < 30_000.0,
-                f"gap mean {gap_mean:.1f} meV outside physical bounds (500..30000 meV)",
-            )
+            finite_gap = np.isfinite(gap)
+            if not allow_unlabeled:
+                _require(bool(finite_gap.all()), "targets[:, 4] (gap) contains NaN/Inf")
+            if bool(finite_gap.any()):
+                gap_mean = float(np.nanmean(gap))
+                gap_min = float(np.nanmin(gap))
+                gap_max = float(np.nanmax(gap))
+                _require(
+                    500.0 < gap_mean < 30_000.0,
+                    f"gap mean {gap_mean:.1f} meV outside physical bounds (500..30000 meV)",
+                )
 
         split_path = os.path.join(cache_dir, "split.npy")
         _require(os.path.exists(split_path), "cache missing split.npy")
         if os.path.exists(split_path):
             split_arr = np.load(split_path, mmap_mode="r")
             _require(len(split_arr) == n_mol, "split.npy length != n_molecules")
+
+        scaf_split_path = os.path.join(cache_dir, "split_scaffold.npy")
+        if os.path.exists(scaf_split_path):
+            scaf_arr = np.load(scaf_split_path, mmap_mode="r")
+            _require(len(scaf_arr) == n_mol, "split_scaffold.npy length != n_molecules")
+
+        pos_dft_path = os.path.join(cache_dir, "pos_dft.npy")
+        if os.path.exists(pos_dft_path):
+            pos_dft_arr = np.load(pos_dft_path, mmap_mode="r")
+            _require(
+                pos_dft_arr.shape == ca["pos"].shape,
+                f"pos_dft.npy shape {pos_dft_arr.shape} != pos.npy shape {ca['pos'].shape}",
+            )
 
         _require(len(pa["n_atoms"]) == n_mol, "plan row count != cache row count")
         n_planes = int(pa["quad_offsets"][-1])
@@ -148,8 +165,9 @@ def validate_pairs_cache(
             rings = np.asarray(pa["quad_ring"][o0:o1], dtype=np.int64)
             depths = np.asarray(pa["quad_depth"][o0:o1], dtype=np.int64)
 
+            min_basin = 0 if allow_unlabeled else 1
             if not (
-                bool(((basins >= 1) & (basins <= 3)).all())
+                bool(((basins >= min_basin) & (basins <= 3)).all())
                 and bool((np.abs(deltas) <= math.pi + 1e-4).all())
                 and bool(((types >= 1) & (types <= 4)).all())
             ):
@@ -159,6 +177,8 @@ def validate_pairs_cache(
 
             if row in probe_rows:
                 for j in range(q):
+                    if allow_unlabeled and int(basins[j]) == 0:
+                        continue
                     try:
                         cs = basin_centers_rad(int(types[j]), int(rings[j]))
                         if not (1 <= int(basins[j]) <= len(cs)):

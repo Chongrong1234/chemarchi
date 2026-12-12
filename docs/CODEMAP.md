@@ -6,43 +6,61 @@
 chem-fix/
 ├── pyproject.toml                   # PEP 621 包定义、依赖分组与 chemfix CLI 入口
 ├── configs/
-│   ├── demol_12L_d768.json          # 轨道 A 生产配置（12L / d=768 / ffn_mult=4）
-│   └── goten_base.json              # 轨道 B 生产配置（GotenNet E(3) 等变骨干）
+│   ├── demol_paper_pcq_1p5m.json    # 轨道 A DeMol 原论文全量配置（12L / d=768 / ffn_mult=1 / 1.5M steps / warmup=150k）
+│   ├── demol_paper_180m.json        # 轨道 A DeMol 100k 门控配置（12L / d=768 / ffn_mult=1 / warmup=10k，180.7M）
+│   ├── demol_12L_d768.json          # 轨道 A 扩展高容量配置（12L / d=768 / ffn_mult=4）
+│   ├── goten_paper_qm9.json         # 轨道 B GotenNet 原论文 QM9 精确配置（expnorm RBF=64 / Atomwise sum / ReduceLROnPlateau / MSE）
+│   ├── goten_paper_m3d.json         # 轨道 B GotenNet-L 原论文 M3D 6:2:2 精确配置（8L / d=384 / expnorm RBF=32 / Atomwise sum / cosine）
+│   ├── goten_large.json             # 轨道 B GotenNet-L 通用配置（8L / d=384 / warmup=10k）
+│   └── goten_base.json              # 轨道 B GotenNet-Base 通用配置（6L / d=256）
 ├── src/chemfix/
 │   ├── constants.py                 # 单一权威常量源：物理单位、词表、21M 校准盆地中心、数组协议
 │   ├── config.py                    # 强类型配置 dataclass、预设规格与 KEY=VAL 覆盖解析器
 │   ├── chem/                        # 纯 NumPy（+ 可选 RDKit）分子图与几何算法（零 torch 依赖）
 │   │   ├── graph.py                 # 共价半径成键、邻接矩阵、BFS 最短路 (SPD)、线图、无弦环搜索
 │   │   ├── dihedral.py              # 二面角权威符号计算、退化轴判定、盆地打标、NumPy Rodrigues 旋转、深度序校验
-│   │   └── features.py              # 7 原子字段 / 5 键字段编码（RDKit 主后端 + 纯 NumPy 拓扑回退）
-│   ├── data/                        # 数据转换、离线校验、盆地校准与单数据集加载器
-│   │   ├── cache_io.py              # .npy 内存映射缓存与手术计划读写、数据集划分
-│   │   ├── convert.py               # 多进程流式 pairs JSONL(.gz) -> cache + plans 转换器
+│   │   ├── features.py              # 7 原子字段 / 5 键字段编码（RDKit 主后端 + 纯 NumPy 拓扑回退）
+│   │   └── planes.py                # 零 DFT 推理期四类软平面枚举与 BFS 深度序手术计划构建器
+│   ├── data/                        # 数据转换、官方/Scaffold 划分、离线校验、盆地校准与数据加载器
+│   │   ├── cache_io.py              # .npy 内存映射读写、GotenNet QM9(seed=1)/M3D(6:2:2)/Scaffold 划分与外部划分加载
+│   │   ├── convert.py               # 多进程流式预处理配对 pairs JSONL(.gz) -> cache + plans + 全 12 靶标转换器
+│   │   ├── smiles_eval.py           # 可选纯 SMILES 官方集（如 OGB valid/test-dev）零丢分子缓存转换工具
 │   │   ├── validator.py             # 离线缓存/计划完整性与 SO(3) 执行深度序校验器
 │   │   ├── calibration.py           # 经验 DFT 二面角盆地校准审计与锚点距离-扭转角审计
-│   │   └── dataset.py               # PyTorch PairsDataset、dense collate 与 DDP DataLoader 构建
+│   │   ├── rmd17.py                 # 零 PyTorch 依赖 rMD17 轨迹加载、950/50 划分与合成力场生成器
+│   │   └── dataset.py               # PyTorch PairsDataset（支持 DFT Oracle 坐标与固定验证集规模子采样）
 │   ├── geometry/                    # 双轨共享可微几何手术栈（PyTorch）
-│   │   ├── ops.py                   # 零点安全范数、成对距离、有向二面角 (cos,sin)、结构掩码、防撞铰链损失
-│   │   ├── surgery.py               # 按深度序串行现算转轴的可微 Rodrigues 子树手术
+│   │   ├── ops.py                   # 零点安全范数、成对距离、有向二面角、防撞统计与键长漂移度量
+│   │   ├── surgery.py               # 按深度序串行现算转轴的可微 Rodrigues 手术与多构象盆地采样
 │   │   ├── ic_features.py           # 在线解析重算显式内坐标特征（键级供轨道 A，原子级供轨道 B）
-│   │   └── head.py                  # BasinRefineHead（0 号保持槽 + 1..C 盆地 + ST-Gumbel + 有界幅度）与真类别 hurdle L1
+│   │   └── head.py                  # BasinRefineHead / 特征容量对齐 ContinuousRefineHead / CartesianRefineHead
 │   ├── models/                      # 双轨闭环模型（共享 ClosedLoopOutput 契约）
 │   │   ├── protocol.py              # ClosedLoopOutput 统一输出协议与参数统计工具
 │   │   ├── encoding.py              # DeMol 高斯基核、SPD 偏置与手性感知双通道二面角偏置
-│   │   ├── demol.py                 # 轨道 A：DeMolTrack（双螺旋块 + 内嵌修正头 + 四任务头 + R 轮闭环）
+│   │   ├── demol.py                 # 轨道 A：DeMolTrack（双螺旋块 + 键级表示融合修正头 + R 轮闭环）
 │   │   ├── goten.py                 # 轨道 B：GotenTrack（紧凑扁平图 + GotenNet 骨干 + x_inv 压缩 + R 轮闭环）
-│   │   └── lora.py                  # LoRA 低秩微调适配器注入与冻结工具
+│   │   └── lora.py                  # LoRA 低秩微调适配器注入与冻结工具（已接入 CLI --lora-rank）
 │   ├── training/                    # 双轨通用生产训练引擎
-│   │   ├── losses.py                # TargetStandardizer、MultiTaskLoss、几何监督与按平面加权残差统计
+│   │   ├── losses.py                # TargetStandardizer、MultiTaskLoss、按面类型掩码几何监督与盆地命中统计
 │   │   ├── ema.py                   # 裸模型 EMA 影子权重与线性 warmup/decay 调度器
 │   │   ├── dist.py                  # DDP 进程组生命周期、随机种子、Rank-0 日志与原子 checkpoint 保存
-│   │   └── trainer.py               # ClosedLoopTrainer（双轨统一训练、AMP、梯度累积、r0_mae 与逐类 tau_err 评测）
-│   ├── reporting.py                 # 零 PyTorch 依赖实验主表/消融副表与预注册三门判决自动汇总器（MD/CSV/JSON）
+│   │   ├── rmd17.py                 # rMD17 保守力场（E 与 F = -grad E）局部几何敏感度训练/评测器
+│   │   └── trainer.py               # ClosedLoopTrainer（含 Gate-4 盆地准确率、Stay 率、碰撞率与 K 构象集成评测）
+│   ├── reporting.py                 # 零 PyTorch 依赖主表/多随机种子/消融/规模涌现/rMD17 四门自动汇总器
 │   └── cli/
-│       └── main.py                  # chemfix 统一命令行入口（convert/validate/calibrate/anchor-audit/train/evaluate/smoke/summarize/upload）
-├── scripts/                         # 参数化 Shell 启动脚本（无任何硬编码路径或凭据）
-│   ├── prepare_all_data.sh          # 一键下载、M3D 七分片合并、多进程流式转换与完整性校验
-│   ├── run_main_table.sh            # 一键全量主表/消融实验矩阵调度（支持 DDP、分卡并发对照、断点续训与自动汇总出表）
+│       └── main.py                  # chemfix 统一入口（convert/validate/calibrate/anchor-audit/train/evaluate/rmd17/smoke/summarize/upload）
+├── scripts/                         # 参数化 Shell 与数据/评测辅助脚本（无任何硬编码路径或凭据）
+│   ├── prepare_all_data.sh          # 一键下载、多任务标签检查、M3D 七分片合并、流式转换与零泄漏校验
+│   ├── complete_dataset_targets.sh  # 一键补充/回填 QM9 (12项) 与 Molecule3D (4项) 多任务性质标签
+│   ├── complete_dataset_targets.py  # QM9 (qm9_eV) 与 M3D (HTTP-Range 列存流式) 多任务标签对齐与缓存回填器
+│   ├── audit_zero_leakage.sh        # 一键数据集零泄漏与跨库去污掩码审计脚本
+│   ├── audit_zero_leakage.py        # 原始 JSONL / 转换缓存防泄漏与跨库重叠审计器
+│   ├── run_main_all_tasks.sh        # 全数据集全任务单靶标从头训练双框架主方法 + 零训练内部消融一键调度（无 QM9 微调）
+│   ├── run_m3d_rdkit_suite.sh       # Molecule3D GotenNet Table 2 样式 5 列统一 RDKit 构象评测套件调度器
+│   ├── run_qm9_native_suite.sh      # QM9 全 12 项性质 100% 原生从头训练评测套件调度器（零微调）
+│   ├── run_main_table.sh            # 对标 DeMol/GotenNet 三表实验矩阵调度（支持 DDP、分卡并发与断点续训）
+│   ├── run_internal_ablations.sh    # 18 项零训练成本模块内部消融与轮数收敛扫描套件
+│   ├── eval_opensource_ckpts.py     # 开源 3D 模型权重统一 RDKit 构象零泄漏评测适配器
 │   ├── convert_dataset.sh           # 单数据集转换与校验脚本
 │   ├── train_demol.sh               # 轨道 A 单实验启动器（单卡 / 单机多卡 / 多机多卡 DDP）
 │   └── train_goten.sh               # 轨道 B 单实验启动器（单卡 / 单机多卡 / 多机多卡 DDP）

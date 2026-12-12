@@ -15,6 +15,7 @@ import math
 HA_TO_MEV: float = 27211.386245988
 HA_TO_KCAL: float = 627.5094740631
 EV_TO_MEV: float = 1000.0
+KCAL_TO_MEV: float = HA_TO_MEV / HA_TO_KCAL  # 43.3641153087705 meV per (kcal/mol)
 
 BOND_THRESHOLD_ALPHA: float = 1.15
 ATOM_MASK_CUTOFF_ANGSTROM: float = 5.0
@@ -145,8 +146,85 @@ TARGET_NAMES: tuple[str, ...] = (
 N_TARGETS: int = len(TARGET_NAMES)  # 12
 GAP_TARGET_INDEX: int = TARGET_NAMES.index("gap")  # 4
 
+# Canonical benchmark physical units & JSONL key aliases across QM9 / Molecule3D / OGB-PCQM4Mv2
+QM9_ENERGETIC_TARGETS: frozenset[str] = frozenset(
+    {"homo", "lumo", "gap", "zpve", "u0", "u298", "h298", "g298"}
+)
+TARGET_UNITS: dict[str, str] = {
+    "mu": "D",
+    "alpha": "Bohr^3",
+    "homo": "meV",
+    "lumo": "meV",
+    "gap": "meV",
+    "r2": "Bohr^2",
+    "zpve": "meV",
+    "u0": "meV",
+    "u298": "meV",
+    "h298": "meV",
+    "g298": "meV",
+    "cv": "cal/(mol*K)",
+}
+TARGET_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "mu": ("mu", "dipole"),
+    "alpha": ("alpha", "polarizability"),
+    "homo": ("homo", "HOMO"),
+    "lumo": ("lumo", "LUMO"),
+    "gap": ("gap", "homolumogap", "homo_lumo_gap"),
+    "r2": ("r2", "R2"),
+    "zpve": ("zpve", "ZPVE"),
+    "u0": ("u0", "U0"),
+    "u298": ("u298", "U", "U298"),
+    "h298": ("h298", "H", "H298"),
+    "g298": ("g298", "G", "G298"),
+    "cv": ("cv", "Cv", "CV"),
+}
+
+# Complete canonical single-task benchmark property sets per dataset
+PCQ_TASKS: tuple[str, ...] = ("gap",)
+M3D_TASKS: tuple[str, ...] = ("mu", "homo", "lumo", "gap")
+QM9_TASKS: tuple[str, ...] = TARGET_NAMES
+DATASET_TASKS: dict[str, tuple[str, ...]] = {
+    "pcq": PCQ_TASKS,
+    "m3d": M3D_TASKS,
+    "m3d_scaffold": M3D_TASKS,
+    "qm9": QM9_TASKS,
+}
+
+# Standard IUPAC atomic weights for Z = 0..54 (used for center-of-mass in <R^2> readout without ASE)
+ATOMIC_MASSES_BY_Z: tuple[float, ...] = (
+    0.0,
+    1.008, 4.0026, 6.94, 9.0122, 10.81, 12.011, 14.007, 15.999, 18.998, 20.180,
+    22.990, 24.305, 26.982, 28.085, 30.974, 32.06, 35.45, 39.948, 39.098, 40.078,
+    44.956, 47.867, 50.942, 51.996, 54.938, 55.845, 58.933, 58.693, 63.546, 65.38,
+    69.723, 72.630, 74.922, 78.971, 79.904, 83.798, 85.468, 87.62, 88.906, 91.224,
+    92.906, 95.95, 98.0, 101.07, 102.91, 106.42, 107.87, 112.41, 114.82, 118.71,
+    121.76, 127.60, 126.90, 131.29,
+)
+
 DEFAULT_VAL_SIZE: int = 10_000
 DEFAULT_TEST_SIZE: int = 10_831
+
+# Official GotenNet / DeMol / OGB-LSC / Molecule3D benchmark split protocols
+QM9_TRAIN_SIZE: int = 110_000
+QM9_VAL_SIZE: int = 10_000
+QM9_GOTEN_SEED: int = 1
+
+PCQ_OFFICIAL_TRAIN_SIZE: int = 3_378_606
+PCQ_OFFICIAL_VALID_SIZE: int = 73_545
+PCQ_OFFICIAL_TESTDEV_SIZE: int = 37_742
+PCQ_INTERNAL_VAL_SIZE: int = 73_257
+
+# Official Molecule3D (Xu et al., NeurIPS 2021; GotenNet, ICLR 2025): 60% / 20% / 20% (6:2:2)
+M3D_OFFICIAL_TRAIN_FRAC: float = 0.60
+M3D_OFFICIAL_VAL_FRAC: float = 0.20
+M3D_OFFICIAL_TEST_FRAC: float = 0.20
+M3D_RANDOM_VAL_SIZE: int = 779_929
+M3D_RANDOM_TEST_SIZE: int = 779_930
+M3D_SCAFFOLD_VAL_FRAC: float = M3D_OFFICIAL_VAL_FRAC
+M3D_SCAFFOLD_TEST_FRAC: float = M3D_OFFICIAL_TEST_FRAC
+
+# Pre-registered Gate 4 (Prior Gate) threshold (§8 & §10: > 0.585 small-scale lower bound)
+PRIOR_GATE_BASIN_ACC_THRESHOLD: float = 0.585
 
 CACHE_ARRAYS: tuple[str, ...] = (
     "z",

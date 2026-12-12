@@ -7,10 +7,14 @@ from typing import TYPE_CHECKING, Any
 from .cache_io import (
     close_mmap_dict,
     load_cache_arrays,
+    load_external_split,
     load_plan_arrays,
+    make_goten_qm9_split,
+    make_scaffold_split,
     make_split,
     read_cache_row,
     read_plan_row,
+    resolve_dataset_split,
     write_cache,
     write_plans,
 )
@@ -19,7 +23,29 @@ from .calibration import (
     calibrate_basins_from_jsonl,
     calibrate_basins_from_plans,
 )
-from .convert import build_plan_from_record, convert_pairs_to_cache
+from .convert import (
+    backfill_cache_targets,
+    build_plan_from_record,
+    convert_pairs_to_cache,
+)
+from .leakage import (
+    CacheLeakageReport,
+    audit_cache_leakage,
+    audit_raw_data_and_cross_leakage,
+    build_qm9_raw_to_goten_map,
+    canonicalize_constitution_smiles,
+    compute_wl_topology_hash,
+    disambiguate_multishard_indices,
+    load_qm9_uncharacterized_0based,
+    resolve_qm9_goten_zero_leakage_split,
+)
+from .rmd17 import (
+    RMD17_MOLECULES,
+    RMD17Bundle,
+    load_rmd17_npz,
+    write_synthetic_rmd17_npz,
+)
+from .smiles_eval import convert_smiles_split_to_cache, generate_rdkit_best_of_k_conformer
 from .validator import ValidationReport, validate_pairs_cache
 
 if TYPE_CHECKING:
@@ -34,28 +60,48 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "CacheLeakageReport",
     "DistributedEvalSampler",
     "PairsDataset",
+    "RMD17Bundle",
+    "RMD17_MOLECULES",
     "ValidationReport",
     "audit_anchor_distance_vs_tau",
+    "audit_cache_leakage",
+    "audit_raw_data_and_cross_leakage",
+    "backfill_cache_targets",
     "build_pairs_loaders",
     "build_plan_from_record",
+    "build_qm9_raw_to_goten_map",
     "calibrate_basins_from_jsonl",
     "calibrate_basins_from_plans",
+    "canonicalize_constitution_smiles",
     "close_mmap_dict",
     "collate_molecules",
     "collate_pairs",
     "collate_plans",
+    "compute_wl_topology_hash",
     "convert_pairs_to_cache",
+    "convert_smiles_split_to_cache",
     "cycling_loader",
+    "disambiguate_multishard_indices",
+    "generate_rdkit_best_of_k_conformer",
     "load_cache_arrays",
+    "load_external_split",
     "load_plan_arrays",
+    "load_qm9_uncharacterized_0based",
+    "load_rmd17_npz",
+    "make_goten_qm9_split",
+    "make_scaffold_split",
     "make_split",
     "read_cache_row",
     "read_plan_row",
+    "resolve_dataset_split",
+    "resolve_qm9_goten_zero_leakage_split",
     "validate_pairs_cache",
     "write_cache",
     "write_plans",
+    "write_synthetic_rmd17_npz",
 ]
 
 

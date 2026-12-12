@@ -3,6 +3,7 @@
 双轨全量一体化分子 3D 构象几何修正与量子化学性质预测框架。
 
 - **设计理论**：[全量几何修正架构.md](docs/全量几何修正架构.md)
+- **分数据集实验方案**：[分数据集实验方案.md](docs/分数据集实验方案.md)
 - **代码地图**：[CODEMAP.md](docs/CODEMAP.md)
 
 ---
@@ -38,25 +39,32 @@ pip install -e ".[goten]"
 
 ## 一键跑出全量实验主表（End-to-End One-Click Main Table）
 
-项目提供从**数据自动下载/分片合并/转换校验**、**单机或 DDP 多卡实验矩阵调度（支持断点续训与分卡并发对照）**到**自动汇总生成论文表 1（主表）与表 2（机制消融副表）**的一键流水线脚本 `scripts/run_main_table.sh`。
+项目提供从**数据自动下载/分片合并/转换校验**、**单机或 DDP 多卡实验矩阵调度（支持断点续训与分卡并发对照）**到**自动汇总生成论文表 1（主实验表）、表 2（三大必展主题核心消融表）与表 3（精修轮数 $R$ 超参分析表）**的一键流水线脚本 `scripts/run_main_table.sh`。
 
 ```bash
-# 方式 A：单机 8 卡 DDP 一键完成「数据准备 + 冒烟门禁 + 表 1 双轨主实验矩阵 + 主表生成」
+# 方式 0：只读预览精简后的 26 项核心试验清单（21 个训练任务 + 5 个零训练成本 K=4 多构象集成评估）
+LIST_ONLY=1 FULL_SUITE=1 bash scripts/run_main_table.sh
+
+# 方式 A：单机 8 卡 DDP 一键跑完「表 1 主实验 (10训+5评) + 表 2 三主题核心消融 (8训) + 表 3 轮数超参分析 (3训)」
+NPROC=8 FULL_SUITE=1 bash scripts/run_main_table.sh
+
+# 方式 A2：仅跑表 1 双轨主基准对比（DeMol 1.5M PCQ + GotenNet M3D 6:2:2 Random/Scaffold + QM9 seed=1）
 NPROC=8 bash scripts/run_main_table.sh
 
-# 方式 B：一键跑完「表 1 主表 + 表 2 全部机制消融副表」，并传入 DFT Oracle 计算构象税消除率
-NPROC=8 WITH_ABLATIONS=1 ORACLE_MAE="pcq=91.4,m3d=10.8" bash scripts/run_main_table.sh
+# 方式 B：分卡并发模式 —— 原版 R=0 基线（2 卡）与 ChemFix R=3 主臂（6 卡）同跑（严格锁定全局批大小 1024）
+CONCURRENT_BASELINE=1 DEVICES_R0="0,1" DEVICES_R3="2,3,4,5,6,7" GLOBAL_BATCH_SIZE=1024 \
+  FULL_SUITE=1 bash scripts/run_main_table.sh
 
-# 方式 C：v4.4 协议推荐 —— R=0 对照臂（2 卡）与 R=3 主臂（6 卡）分卡并发同跑（严格锁定相同全局批大小 768）
-CONCURRENT_BASELINE=1 DEVICES_R0="0,1" DEVICES_R3="2,3,4,5,6,7" GLOBAL_BATCH_SIZE=768 \
-  bash scripts/run_main_table.sh
+# 方式 C：无需外部数据，合成多骨架四类面构象端到端验证表 1 + 表 2 + 表 3 自动产出
+QUICK_TEST=1 FULL_SUITE=1 bash scripts/run_main_table.sh
 
-# 方式 D：无需下载外部数据，10 秒合成构象全链路验证主表与消融表自动产出
-QUICK_TEST=1 WITH_ABLATIONS=1 bash scripts/run_main_table.sh
+# 方式 D：全数据集全任务单靶标从头训练主方法套件（PCQ 1项 + M3D 8项 + QM9 从头训 12项 + 18项零训练内部消融，无 QM9 微调）
+LIST_ONLY=1 bash scripts/run_main_all_tasks.sh
+bash scripts/run_main_all_tasks.sh
 ```
 
 流水线在每完成一个实验臂后（以及训练途中每隔 `eval_every` 步落盘 `progress_metrics.json` 时）均可自动或手动刷新主表产物：
-- `outputs/main_table_suite/main_table.md`：排版就绪的论文表 1（双轨主表：任务门 + 机制门 + 逐成分几何门 + 构象税消除率）、表 2（核心机制消融副表）与**预注册三门自动判读**
+- `outputs/main_table_suite/main_table.md`：排版就绪的论文表 1（双轨主表）、表 2（三大必展主题消融副表）、表 3（精修轮数 $R \in \{0,1,2,3,4\}$ 超参敏感度表）与**预注册三门自动判读**
 - `outputs/main_table_suite/main_table.csv`：可直接导入绘图/LaTeX 脚本的结构化表格
 - `outputs/main_table_suite/main_table.json`：完整机器可读指标与判决汇总
 
@@ -73,9 +81,17 @@ chemfix summarize \
 
 ## 分步使用指南
 
-### 1. 一键或手动准备配对数据集（ModelScope）
+### 1. 拉取 ModelScope 配对数据与多任务补充标签（重要）
 
-推荐直接运行一键数据准备脚本（自动下载缺失数据、**自动按序合并 `m3d_pairs` 的 `train0..train6.jsonl.gz` 7 个分片**、多进程流式转换并执行二进制完整性与 SO(3) 深度序校验；已就绪的数据集自动跳过）：
+ModelScope 数据集仓库 `Fenyan557/rdk` 中的原始配对压缩包（`qm9_pairs/train.jsonl.gz`、`m3d_pairs/train0..6.jsonl.gz`、`pcq_pairs/train.jsonl.gz`）仅存储了单靶标 `gap`。为支持全数据集全性质训练，**本 GitHub 仓库已在 `data/` 目录下直接内置经逐条对齐校验的多任务补充标签与防泄漏文件**（汇总清单见 `data/multitask_labels_manifest.json`）：
+
+- `data/qm9_pairs/qm9_all_targets.npz`（9.0 MB）：**QM9 全部 12 项量子化学性质**（`mu, alpha, homo, lumo, gap, r2, zpve, u0, u298, h298, g298, cv`，热力学四项已精确扣除单原子 `atomref`，与 JSONL `gap` 核验最大偏差 `0.000138 meV`）；
+- `data/qm9_pairs/qm9_uncharacterized.json`：QM9 官方 `3,054` 个未表征分子剔除表（转换时自动标记 `split=-1`，零泄漏对齐 GotenNet `seed=1` 划分）；
+- `data/m3d_pairs/m3d_all_targets.npz`（38 MB）：**Molecule3D 全部 4 项官方性质**（`mu, homo, lumo, gap`，与 7 个分片 `gap` 核验最大偏差 `0.000487 meV`）；
+- `data/m3d_pairs/pcq_decontaminated_mask.npy`：跨库预训练去污评测掩码（`PCQM4Mv2 → Molecule3D` 零重叠测试子集掩码）；
+- **PCQM4Mv2**：官方仅 1 项性质 `gap`，原始 `pcq_pairs/train.jsonl.gz` 已 100% 完备，无需额外补充标签。
+
+**标准准备方式（一键拉取 ModelScope 原始构象 + 自动合并 M3D 七分片 + 自动注入多任务补充标签 + 二进制缓存转换与校验）**：
 
 ```bash
 WORKERS=16 bash scripts/prepare_all_data.sh
@@ -84,10 +100,11 @@ DATASETS=pcq,qm9 WORKERS=16 bash scripts/prepare_all_data.sh
 ```
 
 > **数据准备注意事项**：
+> - **切勿清空 `data/` 目录**（`rm -rf data` 会删掉 GitHub 仓库内置的 `*_all_targets.npz` 补充标签）；直接向 `data/` 目录拉取 ModelScope 数据即可共存。
 > - 若 `Fenyan557/rdk` 仓库在当前网络/账号下需要鉴权，请先执行 `modelscope login` 或导出 `MODELSCOPE_API_TOKEN`。
-> - 转换环境请安装 RDKit（`pip install -e ".[rdkit]"`），以保证原子与化学键特征提取口径一致。
+> - 转换环境请安装 RDKit（`pip install -e ".[rdkit]"`），以保证原子与化学键特征提取及 Bemis-Murcko 骨架划分口径一致。
 
-如需手动分步下载与转换：
+如需手动分步下载 ModelScope 原始配对构象：
 
 ```bash
 modelscope download --dataset Fenyan557/rdk --include 'qm9_pairs/*' --local_dir data
@@ -96,7 +113,20 @@ modelscope download --dataset Fenyan557/rdk --include 'm3d_pairs/*' --local_dir 
 cat data/m3d_pairs/train{0..6}.jsonl.gz > data/m3d_pairs/train.jsonl.gz
 ```
 
+**补充 / 重建多任务标签脚本（若曾清空 `data/` 目录，或在转换缓存后需要原地回填多任务标签）**：
+
+```bash
+# 一键检查/补齐 QM9 (12项) + Molecule3D (4项) 标签（若已存在 *_pairs_cache 也会自动原地回填 targets.npy）
+bash scripts/complete_dataset_targets.sh
+
+# 仅补充单个数据集，或强制在线重新拉取并核验重建（M3D HTTP-Range 列式拉取需 pip install requests pyarrow）：
+DATASETS=qm9 bash scripts/complete_dataset_targets.sh
+FORCE=1 WORKERS=7 bash scripts/complete_dataset_targets.sh
+```
+
 ### 2. 手动流式转换为训练缓存与手术计划并校验
+
+转换器 `chemfix convert` 会自动检测同目录下的 `qm9_all_targets.npz` / `m3d_all_targets.npz` 并将全部 12 项 / 4 项性质写入 `*_pairs_cache/targets.npy`：
 
 ```bash
 # QM9 使用 --gap-unit ha；PCQ 与 M3D 使用 --gap-unit ev
@@ -168,16 +198,20 @@ chemfix anchor-audit --cache data/pcq_pairs_cache --plans data/pcq_pairs_plans -
 
 ---
 
-## 实验矩阵参考
+## 核心实验管线主表（对齐 DeMol & GotenNet 编排：21 个训练任务 + 5 个零成本集成评估 = 26 项）
 
-| 编号 | 实验 | 命令行覆盖参数 | 观测指标 |
-| --- | --- | --- | --- |
-| E0 | 无修正基线 | `--set-refine n_rounds=0` | `gap` MAE 基线 |
-| E1 | 轨道 A 主实验 | `configs/demol_12L_d768.json` 默认配置（`n_rounds=3`, `head_type=basin`） | `gap` MAE、`r0_mae`、逐类 `tau_err_deg` |
-| E2a | 连续头消融 | `--set-refine head_type=cont` | 离散盆地吸引子 vs 连续回归 |
-| E2b | 轮数消融 | `--set-refine n_rounds=1` / `--set-refine n_rounds=5` | 轮数-收益曲线 |
-| E2c | 防撞消融 | `--set-loss w_clash=0.0` | 非键位阻铰链正则贡献 |
-| E3 | 轨道 B 主实验 | `--track goten --config configs/goten_base.json` | 双轨几何修正与性质收益一致性 |
+随时可通过 `chemfix manifest`（或 `LIST_ONLY=1 FULL_SUITE=1 bash scripts/run_main_table.sh`）查看实时执行状态清单：
+
+| 所属论文表与主题 | 实验臂 ID | 数量 | 覆盖轨道 × 数据集 | 核心配置 / 单一变量设置 | 必须展示的核心结论 |
+| --- | --- | :---: | --- | --- | --- |
+| **表 1：主实验表** | `E0_vanilla_*` | 5 训 | `demol×pcq`、`goten×m3d`(Rand/Scaf `6:2:2`)、`goten×qm9`(`seed=1`)、`demol×qm9`(`seed=1`) | 原版无改动 DeMol (ICLR 2026) / GotenNet (ICLR 2025)，$R=0$ | 同配对构象、同官方划分、同超参正面基线 |
+| **表 1：主实验表** | `E0ens4_*` | **5 评 (0训)** | 全部 5 组主表基准 | `chemfix evaluate --ensemble-k 4`（复用 `E0_vanilla/best.pt`） | 与 $R=3$ 等算力（4× 前向）的多构象测试期集成基线 |
+| **表 1：主实验表** | `E1_demol_*` / `E3_goten_*` | 5 训 | 全部 5 组主表基准 | `demol_paper_pcq_1p5m` / `goten_paper_m3d` / `goten_paper_qm9` (`R=3, basin`) | **`+ ChemFix` 主方法**：`eV`+`meV` 双单位收益与四类面几何改善 |
+| **表 2：基准锚点** | `E20_vanilla` / `E20_ref_r3` | 2 训 | `demol×pcq`（锁定 `100k` 步） | 原版无改动 DeMol ($R=0$) vs **`+ ChemFix` 完整方法 ($R=3$)** | 统一预算下的消融对照起点与上界锚点 |
+| **表 2 主题一：修正头与手术范式** | `E2a_cont` / `E2a_cart` | 2 训 | `demol×pcq`（锁定 `100k` 步） | 连续扭转角回归头 (`cont`) / 自由 3D 笛卡尔位移头 (`cartesian`) | 为什么必须采用「离散盆地头（防双峰塌零）+ SO(3) 等距手术（零键长漂移）」 |
+| **表 2 主题二：四类软平面几何覆盖** | `E2b_cov_conj` / `E2b_cov_acyclic` | 2 训 | `demol×pcq`（锁定 `100k` 步） | 仅①共轭面（11.5%）/ 仅①+②+③非环面（去掉④饱和环虚拟对角键） | 为什么必须覆盖全部四类软平面（局部剂量不足根因 + ④环褶皱独立增益） |
+| **表 2 主题三：端到端闭环耦合** | `E20_ref_r0` / `E2c_openloop` | 2 训 | `demol×pcq`（锁定 `100k` 步） | 去掉几何手术（仅静态内坐标 $R=0$）/ 两阶段开环 (`detach_final_pos=true`) | 为什么必须端到端闭环共训（动态手术超越静态特征，且性质梯度必须穿透手术层） |
+| **表 3：精修轮数 $R$ 超参分析** | `E3h_r1` / `E3h_r2` / `E3h_r4` (+复用 $R=0,3$) | **3 新训** (+2复用) | `demol×pcq`（锁定 `100k` 步） | 单变量扫描 `n_rounds` $\in \{0, 1, 2, 3, 4\}$ | 展示迭代轮数精度饱和点与推理吞吐 (`mol/s`) 帕累托曲线，验证 $R=3$ 甜点 |
 
 ---
 

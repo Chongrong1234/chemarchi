@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import time
 from collections.abc import Iterator
 from multiprocessing import Pool
@@ -27,19 +28,30 @@ from ..chem.dihedral import (
     assign_basin_label,
     compute_dihedral_deg,
     is_axis_degenerate,
+    reconstruct_oracle_dft_pos_numpy,
     wrap_deg,
 )
-from ..chem.features import featurize_from_record, rdkit_available, rebuild_rdkit_mol
+from ..chem.features import (
+    compute_scaffold_key,
+    featurize_from_record,
+    rdkit_available,
+    rebuild_rdkit_mol,
+)
 from ..chem.graph import component_without_edge, find_simple_rings
 from ..constants import (
     EV_TO_MEV,
     GAP_TARGET_INDEX,
     HA_TO_MEV,
     N_TARGETS,
+    PCQ_INTERNAL_VAL_SIZE,
     PLANE_RING,
+    QM9_ENERGETIC_TARGETS,
+    TARGET_KEY_ALIASES,
+    TARGET_NAMES,
     TAU_SELF_CHECK_TOL_DEG,
 )
-from .cache_io import make_split, write_cache, write_plans
+from .cache_io import make_scaffold_split, make_split, resolve_dataset_split, write_cache, write_plans
+from .leakage import disambiguate_multishard_indices
 
 
 def build_plan_from_record(
@@ -132,16 +144,22 @@ def build_plan_from_record(
             continue
 
         tau_hat = compute_dihedral_deg(quad, pos)
-        if abs(float(wrap_deg(tau_hat + float(plane["tau_r"])))) > TAU_SELF_CHECK_TOL_DEG:
-            counters["tau_mismatch"] += 1
-            continue
+        if plane.get("tau_r") is not None:
+            if abs(float(wrap_deg(tau_hat + float(plane["tau_r"])))) > TAU_SELF_CHECK_TOL_DEG:
+                counters["tau_mismatch"] += 1
+                continue
 
-        tau_dft_trainer = -float(plane["tau_d"])
-        basin_1based, delta_rad = assign_basin_label(tau_dft_trainer, ptype, ring_size)
+        if plane.get("tau_d") is not None:
+            tau_dft_trainer = -float(plane["tau_d"])
+            basin_1based, delta_rad = assign_basin_label(tau_dft_trainer, ptype, ring_size)
+        else:
+            # Unlabeled inference record (e.g. official PCQM4Mv2 valid/test-dev SMILES):
+            # surgery executes on the plane while geometry supervision is masked out (basin==0).
+            basin_1based, delta_rad = 0, 0.0
         sub_mask = np.zeros(n, dtype=bool)
         sub_mask[side] = True
         valid_rows.append(
-            (quad, sub_mask, ptype, basin_1based, delta_rad, ring_size, int(plane["depth"]))
+            (quad, sub_mask, ptype, basin_1based, delta_rad, ring_size, int(plane.get("depth", 1)))
         )
 
     if not valid_rows:
@@ -171,9 +189,27 @@ def _empty_plan(n_atoms: int) -> dict[str, Any]:
     }
 
 
-def _convert_line_worker(args: tuple[str, float, bool]) -> tuple[dict[str, Any] | None, dict[str, int]]:
+def _parse_record_split(raw_split: Any) -> int | None:
+    if raw_split is None:
+        return None
+    if isinstance(raw_split, (int, np.integer)):
+        val = int(raw_split)
+        return val if val in (0, 1, 2) else None
+    s = str(raw_split).strip().lower()
+    if s in ("0", "train"):
+        return 0
+    if s in ("1", "val", "valid", "validation"):
+        return 1
+    if s in ("2", "test", "test_dev", "test-dev"):
+        return 2
+    return None
+
+
+def _convert_line_worker(
+    args: tuple[str, float, bool, bool, bool],
+) -> tuple[dict[str, Any] | None, dict[str, int]]:
     """Worker entrypoint: parse raw JSONL line, featurize, and build plan."""
-    line, gap_scale, allow_no_rdkit = args
+    line, gap_scale, allow_no_rdkit, need_scaffold, save_oracle_pos = args
     try:
         rec = json.loads(line)
         z, pos, bonds = rec["z"], rec["pos"], rec["bonds"]
@@ -191,10 +227,32 @@ def _convert_line_worker(args: tuple[str, float, bool]) -> tuple[dict[str, Any] 
         plan, counters = build_plan_from_record(
             rec, feats.pos, mol=mol, allow_no_rdkit=allow_no_rdkit
         )
-        targets = np.full(N_TARGETS, np.nan, dtype=np.float32)
-        gap = rec.get("gap")
-        if gap is not None:
-            targets[GAP_TARGET_INDEX] = float(gap) * gap_scale
+        targets = np.full(N_TARGETS, np.nan, dtype=np.float64)
+        raw_targets = rec.get("targets")
+        if isinstance(raw_targets, (list, tuple)) and len(raw_targets) > 0:
+            for col_i in range(min(N_TARGETS, len(raw_targets))):
+                val_i = raw_targets[col_i]
+                if val_i is not None:
+                    t_name = TARGET_NAMES[col_i]
+                    scale_i = gap_scale if t_name in QM9_ENERGETIC_TARGETS else 1.0
+                    targets[col_i] = float(val_i) * scale_i
+        for col_i, t_name in enumerate(TARGET_NAMES):
+            for alias in TARGET_KEY_ALIASES.get(t_name, (t_name,)):
+                if alias in rec and rec[alias] is not None:
+                    scale_i = gap_scale if t_name in QM9_ENERGETIC_TARGETS else 1.0
+                    targets[col_i] = float(rec[alias]) * scale_i
+                    break
+
+        raw_dft = rec.get("pos_dft", rec.get("dft_pos", rec.get("pos_d")))
+        pos_dft: np.ndarray | None = None
+        if raw_dft is not None and len(raw_dft) == len(z):
+            pos_dft = np.asarray(raw_dft, dtype=np.float32)
+        elif save_oracle_pos:
+            pos_dft = reconstruct_oracle_dft_pos_numpy(feats.pos, plan)
+
+        scaffold_key = (
+            compute_scaffold_key(z, bonds, mol=mol) if need_scaffold else ""
+        )
 
         counters.setdefault("mol_fail", 0)
         mol_idx = int(rec.get("key", rec.get("index", 0)))
@@ -203,6 +261,9 @@ def _convert_line_worker(args: tuple[str, float, bool]) -> tuple[dict[str, Any] 
             "plan": plan,
             "targets": targets,
             "index": mol_idx,
+            "split": _parse_record_split(rec.get("split")),
+            "scaffold": scaffold_key,
+            "pos_dft": pos_dft,
         }, counters
     except ImportError:
         raise
@@ -231,6 +292,13 @@ def convert_pairs_to_cache(
     limit: int | None = None,
     stats_out: str | None = None,
     seed: int = 42,
+    split_mode: str = "qm9",
+    split_file: str | None = None,
+    also_scaffold_split: bool = False,
+    also_internal_val: bool = False,
+    save_oracle_pos: bool = False,
+    val_size: int | None = None,
+    test_size: int | None = None,
     allow_no_rdkit: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
@@ -243,6 +311,9 @@ def convert_pairs_to_cache(
             "Install rdkit or pass --allow-no-rdkit for non-RDKit testing."
         )
 
+    need_scaffold = bool(
+        also_scaffold_split or split_mode.strip().lower() in ("scaffold", "m3d_scaffold")
+    )
     gap_scale = HA_TO_MEV if gap_unit == "ha" else EV_TO_MEV
     counters: dict[str, int] = {
         "mol_fail": 0,
@@ -254,7 +325,10 @@ def convert_pairs_to_cache(
         "order_cycle": 0,
     }
     rows: list[dict[str, Any]] = []
-    jobs = ((line, gap_scale, allow_no_rdkit) for line in _iter_jsonl_lines(pairs_path, limit))
+    jobs = (
+        (line, gap_scale, allow_no_rdkit, need_scaffold, save_oracle_pos)
+        for line in _iter_jsonl_lines(pairs_path, limit)
+    )
     t0 = time.time()
     n_in = 0
 
@@ -280,10 +354,65 @@ def convert_pairs_to_cache(
                 rate = (i + 1) / max(1e-6, time.time() - t0)
                 print(f"[convert] {i + 1} records ({rate:.0f}/s)", flush=True)
 
+    raw_mol_indices = np.asarray([int(r["index"]) for r in rows], dtype=np.int64)
+    mol_indices, n_shards_detected = disambiguate_multishard_indices(raw_mol_indices)
+    if n_shards_detected > 1:
+        for row_item, uid in zip(rows, mol_indices.tolist()):
+            row_item["index"] = int(uid)
+
+    sidecar_info = _apply_sidecar_targets_to_rows(
+        rows,
+        raw_mol_indices=raw_mol_indices,
+        disambiguated_indices=mol_indices,
+        n_shards_detected=n_shards_detected,
+        pairs_path=pairs_path,
+    )
+
     write_cache(rows, cache_out)
     write_plans(rows, plans_out)
-    split = make_split(len(rows), seed=seed)
+
+    record_splits = [r.get("split") for r in rows]
+    scaffold_keys = [str(r.get("scaffold", "")) for r in rows] if need_scaffold else None
+    split = resolve_dataset_split(
+        len(rows),
+        split_mode=split_mode,
+        seed=seed,
+        mol_indices=mol_indices,
+        record_splits=record_splits,
+        scaffold_keys=scaffold_keys,
+        split_file=split_file,
+        n_val_override=val_size,
+        n_test_override=test_size,
+    )
     np.save(os.path.join(cache_out, "split.npy"), split)
+
+    split_counts = {
+        "train": int((split == 0).sum()),
+        "val": int((split == 1).sum()),
+        "test": int((split == 2).sum()),
+    }
+    scaffold_split_counts: dict[str, int] | None = None
+    if also_scaffold_split and scaffold_keys is not None:
+        scaf_split = make_scaffold_split(scaffold_keys, seed=seed)
+        np.save(os.path.join(cache_out, "split_scaffold.npy"), scaf_split)
+        scaffold_split_counts = {
+            "train": int((scaf_split == 0).sum()),
+            "val": int((scaf_split == 1).sum()),
+            "test": int((scaf_split == 2).sum()),
+            "n_unique_scaffolds": len(set(scaffold_keys)),
+        }
+
+    if also_internal_val:
+        n_rows = len(rows)
+        n_iv = PCQ_INTERNAL_VAL_SIZE if n_rows > PCQ_INTERNAL_VAL_SIZE else max(1, n_rows // 10)
+        iv_split = make_split(n_rows, seed=seed, n_val=n_iv, n_test=0)
+        np.save(os.path.join(cache_out, "split_internal_val.npy"), iv_split)
+
+    raw_dec_mask = os.path.join(os.path.dirname(os.path.abspath(pairs_path)), "pcq_decontaminated_mask.npy")
+    if os.path.isfile(raw_dec_mask):
+        dec_arr = np.asarray(np.load(raw_dec_mask), dtype=bool)
+        if len(dec_arr) == len(rows):
+            np.save(os.path.join(cache_out, "decontaminated_mask.npy"), dec_arr)
 
     elapsed = round(time.time() - t0, 2)
     stats = {
@@ -291,7 +420,11 @@ def convert_pairs_to_cache(
         "n_in": n_in,
         "n_out": len(rows),
         "gap_unit": gap_unit,
+        "split_mode": split_mode,
+        "split_counts": split_counts,
+        "scaffold_split_counts": scaffold_split_counts,
         "counters": counters,
+        "sidecar_targets": sidecar_info,
         "tau_tol_deg": TAU_SELF_CHECK_TOL_DEG,
         "elapsed_s": elapsed,
     }
@@ -308,3 +441,110 @@ def convert_pairs_to_cache(
             flush=True,
         )
     return stats
+
+
+def _enrich_target_matrix_from_sidecar(
+    targets_mat: np.ndarray,
+    *,
+    raw_or_disambiguated_indices: np.ndarray,
+    pairs_dir: str,
+    single_shard_hint: int | None = None,
+) -> dict[str, Any]:
+    """Populate all 12 QM9 tasks or all 4 Molecule3D tasks from sidecar `.npz` tables."""
+    qm9_sidecar = os.path.join(pairs_dir, "qm9_all_targets.npz")
+    m3d_sidecar = os.path.join(pairs_dir, "m3d_all_targets.npz")
+
+    if os.path.isfile(qm9_sidecar):
+        npz = np.load(qm9_sidecar, allow_pickle=False)
+        dense = np.asarray(npz["targets_mev_and_native"], dtype=np.float64)
+        valid_mask = np.asarray(npz["valid_gdb9_mask"], dtype=bool)
+        keys = np.asarray(raw_or_disambiguated_indices, dtype=np.int64)
+        in_range = (keys >= 0) & (keys < len(valid_mask))
+        safe_keys = np.where(in_range, keys, 0)
+        hit = in_range & valid_mask[safe_keys]
+        if np.any(hit):
+            targets_mat[hit] = dense[safe_keys[hit]]
+        return {
+            "source": os.path.abspath(qm9_sidecar),
+            "kind": "qm9_12_tasks",
+            "n_enriched": int(hit.sum()),
+            "tasks": list(TARGET_NAMES),
+        }
+
+    if os.path.isfile(m3d_sidecar):
+        npz = np.load(m3d_sidecar, allow_pickle=False)
+        shard_offsets = np.asarray(npz["shard_offsets"], dtype=np.int64)
+        stride = int(npz["shard_stride"])
+        uids = np.asarray(raw_or_disambiguated_indices, dtype=np.int64)
+        if single_shard_hint is not None and int(uids.max(initial=0)) < stride:
+            shard_ids = np.full_like(uids, int(single_shard_hint))
+            within_keys = uids
+        else:
+            shard_ids = uids // stride
+            within_keys = uids % stride
+        valid_shard = (shard_ids >= 0) & (shard_ids < len(shard_offsets) - 1)
+        safe_s = np.where(valid_shard, shard_ids, 0)
+        shard_lens = shard_offsets[safe_s + 1] - shard_offsets[safe_s]
+        hit = valid_shard & (within_keys >= 0) & (within_keys < shard_lens)
+        if np.any(hit):
+            g_rows = shard_offsets[safe_s[hit]] + within_keys[hit]
+            targets_mat[hit, TARGET_NAMES.index("mu")] = np.asarray(npz["mu"], dtype=np.float64)[g_rows]
+            targets_mat[hit, TARGET_NAMES.index("homo")] = np.asarray(npz["homo_mev"], dtype=np.float64)[g_rows]
+            targets_mat[hit, TARGET_NAMES.index("lumo")] = np.asarray(npz["lumo_mev"], dtype=np.float64)[g_rows]
+            nan_gap = np.isnan(targets_mat[hit, GAP_TARGET_INDEX])
+            if np.any(nan_gap):
+                hit_idx = np.flatnonzero(hit)[nan_gap]
+                targets_mat[hit_idx, GAP_TARGET_INDEX] = np.asarray(npz["gap_mev"], dtype=np.float64)[g_rows[nan_gap]]
+        return {
+            "source": os.path.abspath(m3d_sidecar),
+            "kind": "m3d_4_tasks",
+            "n_enriched": int(hit.sum()),
+            "tasks": ["mu", "homo", "lumo", "gap"],
+        }
+
+    return {"source": None, "kind": "jsonl_only", "n_enriched": 0}
+
+
+def _apply_sidecar_targets_to_rows(
+    rows: list[dict[str, Any]],
+    *,
+    raw_mol_indices: np.ndarray,
+    disambiguated_indices: np.ndarray,
+    n_shards_detected: int,
+    pairs_path: str,
+) -> dict[str, Any]:
+    if not rows:
+        return {"source": None, "kind": "empty", "n_enriched": 0}
+    pairs_dir = os.path.dirname(os.path.abspath(pairs_path))
+    m = re.match(r"^train(\d+)\.jsonl", os.path.basename(pairs_path))
+    shard_hint = int(m.group(1)) if (m and n_shards_detected == 1) else None
+    mat = np.stack([r["targets"] for r in rows], axis=0)
+    idx_for_lookup = disambiguated_indices if os.path.isfile(os.path.join(pairs_dir, "m3d_all_targets.npz")) else raw_mol_indices
+    info = _enrich_target_matrix_from_sidecar(
+        mat,
+        raw_or_disambiguated_indices=idx_for_lookup,
+        pairs_dir=pairs_dir,
+        single_shard_hint=shard_hint,
+    )
+    if info.get("n_enriched", 0) > 0:
+        for i, r in enumerate(rows):
+            r["targets"] = mat[i]
+    return info
+
+
+def backfill_cache_targets(cache_dir: str, pairs_dir: str) -> dict[str, Any]:
+    """Backfill all 12 QM9 or all 4 Molecule3D tasks into an existing `cache_dir/targets.npy`."""
+    targets_path = os.path.join(cache_dir, "targets.npy")
+    index_path = os.path.join(cache_dir, "index.npy")
+    if not os.path.isfile(targets_path) or not os.path.isfile(index_path):
+        raise FileNotFoundError(f"Missing targets.npy or index.npy in {cache_dir!r}")
+    targets_mat = np.asarray(np.load(targets_path), dtype=np.float64).copy()
+    mol_indices = np.asarray(np.load(index_path), dtype=np.int64)
+    info = _enrich_target_matrix_from_sidecar(
+        targets_mat,
+        raw_or_disambiguated_indices=mol_indices,
+        pairs_dir=pairs_dir,
+    )
+    if info.get("n_enriched", 0) > 0:
+        np.save(targets_path, targets_mat.astype(np.float32 if targets_mat.dtype == np.float32 else np.float64))
+    return info

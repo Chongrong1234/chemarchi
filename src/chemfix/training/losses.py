@@ -17,12 +17,13 @@ from ..constants import (
     PLANE_TYPE_NAMES,
 )
 from ..geometry.head import (
+    active_plane_unit_mask,
     default_centers,
     masked_basin_ce,
     masked_basin_hurdle_l1,
     valid_class_mask,
 )
-from ..geometry.ops import batch_torsion_cossin
+from ..geometry.ops import batch_torsion_cossin, safe_norm
 from ..models.protocol import ClosedLoopOutput
 
 
@@ -212,13 +213,21 @@ def reconstruct_target_tau_rad(plan: dict[str, torch.Tensor]) -> torch.Tensor:
 def compute_geometry_supervision_loss(
     out: ClosedLoopOutput,
     plan: dict[str, torch.Tensor],
+    *,
+    active_plane_types: tuple[int, ...] = PLANE_TYPE_IDS,
+    use_stay_slot: bool = True,
+    pos_init: torch.Tensor | None = None,
+    bond_idx: torch.Tensor | None = None,
+    bond_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute per-round geometry supervision (basin CE + hurdle L1, or (cos, sin) MSE for cont)."""
+    """Compute per-round geometry supervision (basin CE + hurdle L1, or (cos, sin) MSE for cont/cart)."""
     if not out.pos_rounds:
         return out.prop.sum() * 0.0, {}
 
     basin = plan["quad_basin"].long()
-    unit_mask = plan["quad_mask"].bool() & (basin > 0)
+    plane_type = plan["quad_type"].long()
+    active_qm = active_plane_unit_mask(plan["quad_mask"].bool(), plane_type, active_plane_types)
+    unit_mask = active_qm & (basin > 0)
     if not bool(unit_mask.any()):
         # Keep refinement head parameters in DDP autograd graph with 0 gradient
         # if this rank's micro-batch contains only rigid molecules (0 rotatable planes).
@@ -234,9 +243,8 @@ def compute_geometry_supervision_loss(
 
     has_basin_head = bool(out.head_rounds) and any("refine_logits" in h for h in out.head_rounds)
     if has_basin_head:
-        plane_type = plan["quad_type"].long()
         n_cls = out.head_rounds[0]["refine_logits"].shape[-1] - 1
-        valid = valid_class_mask(plane_type, n_cls)
+        valid = valid_class_mask(plane_type, n_cls, use_stay_slot=use_stay_slot)
         total = out.head_rounds[0]["refine_logits"].sum() * 0.0
         last_parts: dict[str, float] = {}
         n_r = 0
@@ -254,7 +262,7 @@ def compute_geometry_supervision_loss(
             last_parts = {**ce_parts, "mag_l1": float(l1.detach())}
         return total / max(1, n_r), last_parts
 
-    # Continuous head ablation E2a: supervise (cos tau, sin tau) against reconstructed tau_DFT
+    # Continuous / Cartesian head ablations: supervise (cos tau, sin tau) against reconstructed tau_DFT
     with torch.no_grad():
         tau_dft = reconstruct_target_tau_rad(plan)
         target_cs = torch.stack([torch.cos(tau_dft), torch.sin(tau_dft)], dim=-1)
@@ -264,7 +272,17 @@ def compute_geometry_supervision_loss(
     for pos_r in out.pos_rounds:
         cos_p, sin_p = batch_torsion_cossin(pos_r, plan["quads"])
         pred_cs = torch.stack([cos_p, sin_p], dim=-1)
-        total_mse = total_mse + ((pred_cs - target_cs).square() * m).sum() / denom
+        round_loss = ((pred_cs - target_cs).square() * m).sum() / denom
+        if pos_init is not None and bond_idx is not None and bond_mask is not None:
+            bm = bond_mask.bool()
+            if bool(bm.any()):
+                ar = torch.arange(pos_r.shape[0], device=pos_r.device).unsqueeze(1)
+                bi = bond_idx.long().clamp_min(0)
+                r0 = safe_norm(pos_init.float()[ar, bi[..., 1]] - pos_init.float()[ar, bi[..., 0]])
+                rr = safe_norm(pos_r.float()[ar, bi[..., 1]] - pos_r.float()[ar, bi[..., 0]])
+                bond_mse = ((rr - r0).square() * bm.to(rr.dtype)).sum() / bm.to(rr.dtype).sum().clamp_min(1.0)
+                round_loss = round_loss + bond_mse
+        total_mse = total_mse + round_loss
     return total_mse / len(out.pos_rounds), {}
 
 
@@ -293,3 +311,30 @@ def compute_plane_tau_error_sums(
         if cnt > 0:
             out[PLANE_TYPE_NAMES[tid]] = (float(err_deg[mt].sum()), cnt)
     return out
+
+
+@torch.no_grad()
+def compute_plane_geom_basin_hits(
+    pos: torch.Tensor,
+    plan: dict[str, torch.Tensor],
+) -> tuple[float, int]:
+    """Return ``(n_correct_basins, n_labeled_planes)`` for ``pos``'s nearest calibrated DFT basin."""
+    basin = plan["quad_basin"].long()
+    ptype = plan["quad_type"].long()
+    valid = plan["quad_mask"].bool() & (basin > 0)
+    total = int(valid.sum())
+    if total == 0:
+        return 0.0, 0
+
+    cos_p, sin_p = batch_torsion_cossin(pos.float(), plan["quads"])
+    tau_p = torch.atan2(sin_p, cos_p).unsqueeze(-1)
+    n_cls = max(MAX_BASIN_CLASSES, int(basin.max().item()))
+    centers = default_centers(
+        ptype, plan.get("quad_ring"), n_classes=n_cls, device=pos.device, dtype=torch.float32
+    )[..., 1:]
+    valid_real = valid_class_mask(ptype, n_cls, use_stay_slot=False)[..., 1:]
+    diff = torch.atan2(torch.sin(tau_p - centers), torch.cos(tau_p - centers)).abs()
+    diff = diff.masked_fill(~valid_real, float("inf"))
+    nearest_cls = diff.argmin(dim=-1) + 1
+    hits = float(((nearest_cls == basin) & valid).sum().item())
+    return hits, total

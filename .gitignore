@@ -14,7 +14,6 @@ dist/
 .ipynb_checkpoints/
 
 # Datasets, caches, and training outputs (anchored at repo root)
-/data/
 /outputs/
 /runs/
 /vendor_cache/
@@ -25,6 +24,21 @@ dist/
 *.npy
 *.parquet
 *.log
+
+# Ignore raw ModelScope JSONL archives & converted mmap caches under /data/,
+# while tracking lightweight supplemented multi-task label sidecars & anti-leakage masks
+/data/*
+!/data/README.md
+!/data/multitask_labels_manifest.json
+!/data/qm9_pairs/
+/data/qm9_pairs/*
+!/data/qm9_pairs/qm9_all_targets.npz
+!/data/qm9_pairs/qm9_uncharacterized.json
+!/data/qm9_pairs/pcq_decontaminated_mask.npy
+!/data/m3d_pairs/
+/data/m3d_pairs/*
+!/data/m3d_pairs/m3d_all_targets.npz
+!/data/m3d_pairs/pcq_decontaminated_mask.npy
 
 # OS & editor files
 .DS_Store

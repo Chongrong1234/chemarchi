@@ -27,13 +27,27 @@ DATASET_NAME="$(basename "$(dirname "${PAIRS_FILE}")")"
 CACHE_OUT="${CACHE_OUT:-data/${DATASET_NAME}_cache}"
 PLANS_OUT="${PLANS_OUT:-data/${DATASET_NAME}_plans}"
 
+SPLIT_FLAGS=()
+if [[ -n "${SPLIT_MODE:-}" ]]; then
+  SPLIT_FLAGS+=( --split-mode "${SPLIT_MODE}" )
+else
+  case "${DATASET_NAME}" in
+    *qm9*) SPLIT_FLAGS+=( --split-mode qm9 ) ;;
+    *pcq*) SPLIT_FLAGS+=( --split-mode pcq ) ;;
+    *m3d*) SPLIT_FLAGS+=( --split-mode m3d_random --also-scaffold-split ) ;;
+    *)     SPLIT_FLAGS+=( --split-mode auto ) ;;
+  esac
+fi
+
 echo "== Converting ${PAIRS_FILE} (gap_unit=${GAP_UNIT}, workers=${WORKERS}) =="
 "${PYTHON_BIN}" -m chemfix convert \
   --pairs "${PAIRS_FILE}" \
   --cache-out "${CACHE_OUT}" \
   --plans-out "${PLANS_OUT}" \
   --gap-unit "${GAP_UNIT}" \
-  --workers "${WORKERS}"
+  --workers "${WORKERS}" \
+  ${SPLIT_FLAGS[@]+"${SPLIT_FLAGS[@]}"} \
+  "${@:3}"
 
 echo "== Validating ${CACHE_OUT} + ${PLANS_OUT} =="
 "${PYTHON_BIN}" -m chemfix validate \

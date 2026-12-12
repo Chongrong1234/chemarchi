@@ -8,12 +8,17 @@ __version__ = "1.0.0"
 
 __all__ = [
     "__version__",
+    "ChemFixGNN",
+    "ChemFixTransformer",
     "DeMolModelConfig",
     "ExperimentConfig",
+    "GNNConformationRefinementFramework",
     "GotenModelConfig",
     "LossConfig",
     "RefineConfig",
     "TrainConfig",
+    "TransformerConformationRefinementFramework",
+    "build_conformation_refinement_framework",
 ]
 
 if TYPE_CHECKING:
@@ -24,6 +29,13 @@ if TYPE_CHECKING:
         LossConfig,
         RefineConfig,
         TrainConfig,
+    )
+    from .models.frameworks import (
+        ChemFixGNN,
+        ChemFixTransformer,
+        GNNConformationRefinementFramework,
+        TransformerConformationRefinementFramework,
+        build_conformation_refinement_framework,
     )
 
 
@@ -39,4 +51,14 @@ def __getattr__(name: str) -> Any:
         from . import config
 
         return getattr(config, name)
+    if name in {
+        "ChemFixGNN",
+        "ChemFixTransformer",
+        "GNNConformationRefinementFramework",
+        "TransformerConformationRefinementFramework",
+        "build_conformation_refinement_framework",
+    }:
+        from .models import frameworks
+
+        return getattr(frameworks, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

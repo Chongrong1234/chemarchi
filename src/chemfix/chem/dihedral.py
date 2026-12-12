@@ -160,3 +160,87 @@ def validate_depth_order(
                 elif depths is not None and not (int(depths[j]) > int(depths[i])):
                     violations += 1
     return violations
+
+
+def reconstruct_oracle_dft_pos_numpy(
+    pos: np.ndarray,
+    plan: dict[str, np.ndarray],
+) -> np.ndarray:
+    """Reconstruct exact DFT-torsion-aligned 3D coordinates via sequential SO(3) surgery.
+
+    For each labeled plane (``quad_basin > 0``) in topological depth order,
+    computes ``tau_dft = mu[basin - 1] + delta`` from the current coordinates
+    and applies an exact isometric Rodrigues subtree rotation so every active
+    plane reaches ``tau_dft`` while preserving all covalent bond lengths and angles.
+    """
+    curr = np.asarray(pos, dtype=np.float64).copy()
+    quads = np.asarray(plan["quad_atoms"], dtype=np.int64).reshape(-1, 4)
+    if quads.shape[0] == 0:
+        return curr.astype(np.float32)
+
+    subs = np.asarray(plan["quad_sub"], dtype=bool).reshape(quads.shape[0], curr.shape[0])
+    qtypes = np.asarray(plan["quad_type"], dtype=np.int64)
+    qbasins = np.asarray(plan["quad_basin"], dtype=np.int64)
+    qdeltas = np.asarray(plan["quad_delta"], dtype=np.float64)
+    qrings = np.asarray(plan["quad_ring"], dtype=np.int64)
+
+    for j in range(quads.shape[0]):
+        b_idx = int(qbasins[j])
+        if b_idx <= 0:
+            continue
+        centers = basin_centers_rad(int(qtypes[j]), int(qrings[j]))
+        if not (1 <= b_idx <= len(centers)):
+            continue
+        tau_target_rad = centers[b_idx - 1] + float(qdeltas[j])
+        tau_curr_rad = math.radians(compute_dihedral_deg(quads[j], curr))
+        dtau_rad = float(wrap_rad(tau_target_rad - tau_curr_rad))
+        u, v = int(quads[j, 1]), int(quads[j, 2])
+        curr = rodrigues_rotate_numpy(
+            curr,
+            pivot=curr[u],
+            axis=curr[v] - curr[u],
+            theta_rad=dtau_rad,
+            subtree_mask=subs[j],
+        )
+    return curr.astype(np.float32)
+
+
+def sample_basin_conformer_numpy(
+    pos: np.ndarray,
+    plan: dict[str, np.ndarray],
+    rng: np.random.Generator,
+    *,
+    jitter_std_deg: float = 8.0,
+) -> np.ndarray:
+    """Sample a physically valid isometric conformer by drawing calibrated torsion basins."""
+    curr = np.asarray(pos, dtype=np.float64).copy()
+    quads = np.asarray(plan["quad_atoms"], dtype=np.int64).reshape(-1, 4)
+    if quads.shape[0] == 0:
+        return curr.astype(np.float32)
+
+    subs = np.asarray(plan["quad_sub"], dtype=bool).reshape(quads.shape[0], curr.shape[0])
+    qtypes = np.asarray(plan["quad_type"], dtype=np.int64)
+    qrings = np.asarray(plan["quad_ring"], dtype=np.int64)
+
+    for j in range(quads.shape[0]):
+        ptype = int(qtypes[j])
+        if ptype <= 0:
+            continue
+        try:
+            centers = basin_centers_rad(ptype, int(qrings[j]))
+        except KeyError:
+            continue
+        chosen_center = float(centers[int(rng.integers(0, len(centers)))])
+        jitter_rad = math.radians(float(rng.normal(0.0, jitter_std_deg)))
+        tau_target_rad = chosen_center + jitter_rad
+        tau_curr_rad = math.radians(compute_dihedral_deg(quads[j], curr))
+        dtau_rad = float(wrap_rad(tau_target_rad - tau_curr_rad))
+        u, v = int(quads[j, 1]), int(quads[j, 2])
+        curr = rodrigues_rotate_numpy(
+            curr,
+            pivot=curr[u],
+            axis=curr[v] - curr[u],
+            theta_rad=dtau_rad,
+            subtree_mask=subs[j],
+        )
+    return curr.astype(np.float32)
