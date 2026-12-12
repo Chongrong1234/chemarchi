@@ -573,11 +573,10 @@ def _eval_unimol_plus(
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    is_qm9 = (args.suite_dataset or "").lower() == "qm9" or "qm9" in os.path.basename(os.path.normpath(args.cache)).lower()
-    if is_qm9 and int(args.finetune_epochs) > 0:
+    if int(args.finetune_epochs) > 0:
         raise ValueError(
-            "Fine-tuning on QM9 is removed by experimental design (--finetune-epochs > 0 is forbidden on QM9). "
-            "Use 0-training checkpoint evaluation or from-scratch training instead."
+            "Cross-dataset pretrain-then-finetune (--finetune-epochs > 0) is forbidden across all benchmarks. "
+            "Every dataset runs strictly independent native from-scratch experiments or 0-training single-dataset checkpoint evaluation."
         )
     if args.dry_run:
         _write_arm_bundle(args, {})

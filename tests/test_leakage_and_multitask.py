@@ -234,6 +234,14 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
         self.assertEqual(qm9_nat["n_total_arms"], 181)
         self.assertFalse(any("unimol" in a["track"] for a in qm9_nat["arms"]))
 
+        # Verify ALL suite manifests have zero cross-dataset Uni-Mol/Uni-Mol2 fine-tuning
+        for mode_name in ("main_all_tasks", "m3d_rdkit_main", "qm9_native_main", "gap_rdkit_sota"):
+            m_chk = build_experiment_manifest(suite_mode=mode_name, budget_profile="paper")
+            self.assertFalse(
+                any(a["arm_id"].startswith("FT_") for a in m_chk["arms"]),
+                msg=f"Found cross-dataset fine-tuning arm in {mode_name}",
+            )
+
         root = _repo_root()
         for sh in glob.glob(os.path.join(root, "scripts", "*.sh")):
             chk = subprocess.run(["bash", "-n", sh], capture_output=True, text=True, check=False)
@@ -248,20 +256,44 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc_list.returncode, 0, msg=proc_list.stderr)
-        self.assertIn("36 个双框架主方法原生单任务训练", proc_list.stdout)
+        self.assertIn("36 个双框架主方法独立原生单任务训练", proc_list.stdout)
         self.assertIn("18 个零训练模块内部消融评估", proc_list.stdout)
         self.assertNotIn("E1_demol_qm9_", proc_list.stdout)
 
-        proc_reject = subprocess.run(
-            ["bash", os.path.join(root, "scripts", "run_qm9_native_suite.sh")],
+        for suite_script in ("run_qm9_native_suite.sh", "run_m3d_rdkit_suite.sh"):
+            proc_reject = subprocess.run(
+                ["bash", os.path.join(root, "scripts", suite_script)],
+                cwd=root,
+                env={**os.environ, "MODELS": "unimol2_ft", "PYTHON_BIN": sys.executable},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_reject.returncode, 0, msg=suite_script)
+            self.assertIn("forbids", proc_reject.stderr)
+
+        proc_eval_reject = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(root, "scripts", "eval_opensource_ckpts.py"),
+                "--backend",
+                "unimol_tools",
+                "--cache",
+                "data/m3d_pairs_cache",
+                "--plans",
+                "data/m3d_pairs_plans",
+                "--finetune-epochs",
+                "5",
+                "--write-arm-dir",
+                "/tmp/forbidden_ft",
+            ],
             cwd=root,
-            env={**os.environ, "MODELS": "unimol2_ft", "PYTHON_BIN": sys.executable},
             capture_output=True,
             text=True,
             check=False,
         )
-        self.assertNotEqual(proc_reject.returncode, 0)
-        self.assertIn("forbids pretrain-finetune", proc_reject.stderr)
+        self.assertNotEqual(proc_eval_reject.returncode, 0)
+        self.assertIn("forbidden across all benchmarks", proc_eval_reject.stderr)
 
         proc_ab = subprocess.run(
             ["bash", os.path.join(root, "scripts", "run_internal_ablations.sh")],
@@ -290,9 +322,11 @@ class LeakageAndMultiTaskTests(unittest.TestCase):
                 self.assertEqual(resolved.baseline.readout_mode, "dipole")
                 self.assertFalse(resolved.train.standardize_targets)
 
-        # 2. Verify m3d_rdkit_main manifest and run_m3d_rdkit_suite.sh DRY_RUN=1
+        # 2. Verify m3d_rdkit_main manifest (76 items = 70 independent M3D trainings + 6 0-train evals) and DRY_RUN=1
         m3d_man = build_experiment_manifest(suite_mode="m3d_rdkit_main", budget_profile="paper")
-        self.assertGreaterEqual(m3d_man["n_total_arms"], 80)
+        self.assertEqual(m3d_man["n_train_arms"], 70)
+        self.assertEqual(m3d_man["n_eval_only_arms"], 6)
+        self.assertEqual(m3d_man["n_total_arms"], 76)
 
         root = _repo_root()
         with tempfile.TemporaryDirectory() as tmp:

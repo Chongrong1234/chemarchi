@@ -6,13 +6,19 @@
 chem-fix/
 ├── pyproject.toml                   # PEP 621 包定义、依赖分组与 chemfix CLI 入口
 ├── configs/
-│   ├── demol_paper_pcq_1p5m.json    # 轨道 A DeMol 原论文全量配置（12L / d=768 / ffn_mult=1 / 1.5M steps / warmup=150k）
-│   ├── demol_paper_180m.json        # 轨道 A DeMol 100k 门控配置（12L / d=768 / ffn_mult=1 / warmup=10k，180.7M）
-│   ├── demol_12L_d768.json          # 轨道 A 扩展高容量配置（12L / d=768 / ffn_mult=4）
-│   ├── goten_paper_qm9.json         # 轨道 B GotenNet 原论文 QM9 精确配置（expnorm RBF=64 / Atomwise sum / ReduceLROnPlateau / MSE）
-│   ├── goten_paper_m3d.json         # 轨道 B GotenNet-L 原论文 M3D 6:2:2 精确配置（8L / d=384 / expnorm RBF=32 / Atomwise sum / cosine）
-│   ├── goten_large.json             # 轨道 B GotenNet-L 通用配置（8L / d=384 / warmup=10k）
-│   └── goten_base.json              # 轨道 B GotenNet-Base 通用配置（6L / d=256）
+│   ├── chemfix_gnn_pcq.json         # ChemFix-GNN (图网络构象修复框架) PCQM4Mv2 独立从头训练配置
+│   ├── chemfix_gnn_m3d.json         # ChemFix-GNN Molecule3D 6:2:2 独立从头训练配置
+│   ├── chemfix_gnn_qm9.json         # ChemFix-GNN QM9 全 12 性质独立从头训练配置
+│   ├── chemfix_transformer_pcq.json # ChemFix-Transformer (Transformer 构象修复框架) PCQM4Mv2 1.5M 独立从头训练配置
+│   ├── chemfix_transformer_m3d.json # ChemFix-Transformer Molecule3D 独立从头训练配置
+│   ├── chemfix_transformer_qm9.json # ChemFix-Transformer QM9 纯净 8L/d=384 独立从头训练配置（mask=0, noise=0）
+│   ├── demol_paper_pcq_1p5m.json    # DeMol 原论文全量配置（12L / d=768 / ffn_mult=1 / 1.5M steps）
+│   ├── demol_paper_180m.json        # DeMol 100k 控制预算配置（12L / d=768 / ffn_mult=1）
+│   ├── demol_12L_d768.json          # DeMol 扩展高容量配置（12L / d=768 / ffn_mult=4）
+│   ├── goten_paper_qm9.json         # GotenNet 原论文 QM9 精确配置（expnorm RBF=64 / ReduceLROnPlateau / MSE）
+│   ├── goten_paper_m3d.json         # GotenNet-L 原论文 M3D 6:2:2 精确配置（8L / d=384 / cosine）
+│   ├── goten_large.json             # GotenNet-L 通用配置（8L / d=384）
+│   └── goten_base.json              # GotenNet-Base 通用配置（6L / d=256）
 ├── src/chemfix/
 │   ├── constants.py                 # 单一权威常量源：物理单位、词表、21M 校准盆地中心、数组协议
 │   ├── config.py                    # 强类型配置 dataclass、预设规格与 KEY=VAL 覆盖解析器
@@ -34,12 +40,14 @@ chem-fix/
 │   │   ├── surgery.py               # 按深度序串行现算转轴的可微 Rodrigues 手术与多构象盆地采样
 │   │   ├── ic_features.py           # 在线解析重算显式内坐标特征（键级供轨道 A，原子级供轨道 B）
 │   │   └── head.py                  # BasinRefineHead / 特征容量对齐 ContinuousRefineHead / CartesianRefineHead
-│   ├── models/                      # 双轨闭环模型（共享 ClosedLoopOutput 契约）
+│   ├── models/                      # 双构象修复框架与主流 2D/3D 基线模型库（共享 ClosedLoopOutput 契约）
+│   │   ├── frameworks.py            # 范式级封装：ChemFixGNN (图网络构象修复框架) & ChemFixTransformer (Transformer 构象修复框架)
+│   │   ├── baselines.py             # 10 类主流 2D/3D 基线统一适配器（GIN-VN/SchNet/DimeNet++/SphereNet/ComENet/PaiNN/ET/LEFTNet/TensorNet/ViSNet）
 │   │   ├── protocol.py              # ClosedLoopOutput 统一输出协议与参数统计工具
 │   │   ├── encoding.py              # DeMol 高斯基核、SPD 偏置与手性感知双通道二面角偏置
-│   │   ├── demol.py                 # 轨道 A：DeMolTrack（双螺旋块 + 键级表示融合修正头 + R 轮闭环）
-│   │   ├── goten.py                 # 轨道 B：GotenTrack（紧凑扁平图 + GotenNet 骨干 + x_inv 压缩 + R 轮闭环）
-│   │   └── lora.py                  # LoRA 低秩微调适配器注入与冻结工具（已接入 CLI --lora-rank）
+│   │   ├── demol.py                 # Transformer 构象修复引擎：DeMolTrack（双螺旋块 + 键级表示融合修正头 + R 轮闭环）
+│   │   ├── goten.py                 # 图网络构象修复引擎：GotenTrack（紧凑扁平图 + 等变 Dipole/<R^2> 头 + R 轮闭环）
+│   │   └── lora.py                  # 可选低秩适配器工具
 │   ├── training/                    # 双轨通用生产训练引擎
 │   │   ├── losses.py                # TargetStandardizer、MultiTaskLoss、按面类型掩码几何监督与盆地命中统计
 │   │   ├── ema.py                   # 裸模型 EMA 影子权重与线性 warmup/decay 调度器
@@ -55,9 +63,9 @@ chem-fix/
 │   ├── complete_dataset_targets.py  # QM9 (qm9_eV) 与 M3D (HTTP-Range 列存流式) 多任务标签对齐与缓存回填器
 │   ├── audit_zero_leakage.sh        # 一键数据集零泄漏与跨库去污掩码审计脚本
 │   ├── audit_zero_leakage.py        # 原始 JSONL / 转换缓存防泄漏与跨库重叠审计器
-│   ├── run_main_all_tasks.sh        # 全数据集全任务单靶标从头训练双框架主方法 + 零训练内部消融一键调度（无 QM9 微调）
-│   ├── run_m3d_rdkit_suite.sh       # Molecule3D GotenNet Table 2 样式 5 列统一 RDKit 构象评测套件调度器
-│   ├── run_qm9_native_suite.sh      # QM9 全 12 项性质 100% 原生从头训练评测套件调度器（零微调）
+│   ├── run_main_all_tasks.sh        # 双构象修复框架全数据集独立从头训练 + 18 项零训练内部消融一键调度（零跨数据集微调）
+│   ├── run_m3d_rdkit_suite.sh       # 主表 II：Molecule3D GotenNet Table 2 样式 5 列独立原生 RDKit 评测套件（零跨库微调）
+│   ├── run_qm9_native_suite.sh      # 主表 III：QM9 全 12 项性质 100% 独立原生从头训练 RDKit 评测套件（零跨库微调）
 │   ├── run_main_table.sh            # 对标 DeMol/GotenNet 三表实验矩阵调度（支持 DDP、分卡并发与断点续训）
 │   ├── run_internal_ablations.sh    # 18 项零训练成本模块内部消融与轮数收敛扫描套件
 │   ├── eval_opensource_ckpts.py     # 开源 3D 模型权重统一 RDKit 构象零泄漏评测适配器

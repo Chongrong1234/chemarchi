@@ -7,13 +7,12 @@
 #   - Random Split (6:2:2)   : `mu` (D), `homo` (eV), `lumo` (eV), `gap` (eV) -> `std.` auto-computed
 #   - Scaffold Split (6:2:2) : `gap` (eV)  [set FULL_SCAFFOLD_4TASKS=1 to run all 4 on Scaffold too]
 #
-# Supported method tokens in `MODELS`:
-#   - Tier A (2D / 2D->3D): `gtmgc_ckpt`, `gin_vn`
-#   - Tier B (Pretrained 3D Foundation Ckpts): `unimol2_ft`, `unimol_ft`
-#   - Tier C (3D Invariant / Equivariant RDKit Baselines):
+# Supported native single-dataset method tokens in `MODELS` (ZERO cross-dataset fine-tuning!):
+#   - Tier A (2D / Single-Dataset M3D 2D->3D): `gtmgc_ckpt`, `gin_vn`
+#   - Tier B (Native Scratch 3D Invariant / Equivariant RDKit Baselines):
 #       `schnet`, `dimenetpp`, `comenet`, `spherenet`, `painn`, `et`, `leftnet`,
 #       `tensornet`, `visnet`, `goten_r0` (+ 0-train `goten_ens4`), `demol_r0`
-#   - Tier D (Our Dual Conformation Refinement Frameworks):
+#   - Tier C (Our Dual Conformation Refinement Frameworks, 100% Native M3D Scratch):
 #       `chemfix_gnn` (Graph-Network Conformation Refinement Framework, alias: `goten_chemfix`),
 #       `chemfix_transformer` (Transformer Conformation Refinement Framework, alias: `demol_chemfix`)
 #
@@ -65,10 +64,10 @@ fi
 if [[ -z "${MODELS}" ]]; then
   case "${MODEL_TIER}" in
     core)
-      MODELS="gtmgc_ckpt,gin_vn,unimol2_ft,schnet,painn,et,tensornet,visnet,goten_r0,goten_ens4,demol_r0,chemfix_gnn,chemfix_transformer"
+      MODELS="gtmgc_ckpt,gin_vn,schnet,painn,et,tensornet,visnet,goten_r0,goten_ens4,demol_r0,chemfix_gnn,chemfix_transformer"
       ;;
     full)
-      MODELS="gtmgc_ckpt,gin_vn,unimol_ft,unimol2_ft,schnet,dimenetpp,spherenet,comenet,painn,et,leftnet,tensornet,visnet,goten_r0,goten_ens4,demol_r0,chemfix_gnn,chemfix_transformer"
+      MODELS="gtmgc_ckpt,gin_vn,schnet,dimenetpp,spherenet,comenet,painn,et,leftnet,tensornet,visnet,goten_r0,goten_ens4,demol_r0,chemfix_gnn,chemfix_transformer"
       ;;
     ours_only)
       MODELS="chemfix_gnn,chemfix_transformer"
@@ -78,6 +77,12 @@ if [[ -z "${MODELS}" ]]; then
       exit 1
       ;;
   esac
+fi
+
+# Enforce strict zero cross-dataset fine-tuning policy across all benchmarks
+if [[ ",${MODELS}," == *",unimol"* || ",${MODELS}," == *",pcq_ft"* || ",${MODELS}," == *",finetune"* ]]; then
+  echo "[ERROR] Molecule3D strictly forbids cross-dataset pretrain-finetune experiments (per-dataset independent native training only)." >&2
+  exit 1
 fi
 
 if [[ -z "${NPROC_PER_NODE:-}" ]]; then
@@ -97,11 +102,9 @@ ACCUM_1024=$(( (GLOBAL_BATCH + DENOM - 1) / DENOM ))
 if [[ "${BUDGET_PROFILE}" == "paper" ]]; then
   M3D_STEPS=300000
   M3D_WARMUP=10000
-  UNIMOL_EPOCHS=5
 else
   M3D_STEPS=100000
   M3D_WARMUP=10000
-  UNIMOL_EPOCHS=2
 fi
 
 if [[ "${DRY_RUN}" == "1" ]] || (( NPROC_PER_NODE <= 1 )); then
@@ -311,39 +314,7 @@ for raw_seed in "${SEED_ARRAY[@]}"; do
     fi
   fi
 
-  # 2. Tier B: Official Pretrained 3D Foundation Checkpoints (Uni-Mol v1 & Uni-Mol2 across all 5 cols)
-  for u_tok in unimol_ft unimol2_ft; do
-    if model_enabled "${u_tok}"; then
-      u_arch="unimolv1"
-      u_tag="unimol"
-      [[ "${u_tok}" == "unimol2_ft" ]] && { u_arch="unimolv2"; u_tag="unimol2"; }
-      for col_spec in "${COLS[@]}"; do
-        IFS=':' read -r ds_t sp_v tgt <<< "${col_spec}"
-        task_enabled "${tgt}" || continue
-        UID_ARM="$(arm_id_for "FT_${u_tag}_${ds_t}_${tgt}" "${seed}")"
-        if [[ "${DRY_RUN}" == "1" ]]; then
-          "${PYTHON_BIN}" "${REPO_ROOT}/scripts/eval_opensource_ckpts.py" \
-            --backend unimol_tools --unimol-arch "${u_arch}" --unimol-size 84m \
-            --finetune-epochs "${UNIMOL_EPOCHS}" --target "${tgt}" \
-            --cache "${CACHE_DIR}" --plans "${PLANS_DIR}" \
-            --split test --split-variant "${sp_v}" \
-            --suite-dataset "${ds_t}" --write-arm-dir "${EXP_ROOT}/${UID_ARM}" --dry-run
-        elif "${PYTHON_BIN}" -c "import unimol_tools" 2>/dev/null; then
-          [[ -f "${EXP_ROOT}/${UID_ARM}/final_metrics.json" ]] || \
-          "${PYTHON_BIN}" "${REPO_ROOT}/scripts/eval_opensource_ckpts.py" \
-            --backend unimol_tools --unimol-arch "${u_arch}" --unimol-size 84m \
-            --finetune-epochs "${UNIMOL_EPOCHS}" --target "${tgt}" \
-            --cache "${CACHE_DIR}" --plans "${PLANS_DIR}" \
-            --split test --split-variant "${sp_v}" \
-            --suite-dataset "${ds_t}" --write-arm-dir "${EXP_ROOT}/${UID_ARM}"
-        else
-          echo "== [SKIP-DEP] unimol_tools not installed for ${u_tok} =="
-        fi
-      done
-    fi
-  done
-
-  # 3. Tier A/C External 2D & 3D Mainstream Tracks across all GotenNet Table 2 columns
+  # 2. Tier A/B External 2D & 3D Mainstream Native Scratch Tracks across all GotenNet Table 2 columns
   for ext_tr in gin_vn schnet dimenetpp spherenet comenet painn et leftnet tensornet visnet; do
     if model_enabled "${ext_tr}"; then
       for col_spec in "${COLS[@]}"; do

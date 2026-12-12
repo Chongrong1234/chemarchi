@@ -1,9 +1,11 @@
 # chemfix
 
-双轨全量一体化分子 3D 构象几何修正与量子化学性质预测框架。
+面向无 DFT 实战场景的**双范式分子 3D 构象闭环修复与量子化学性质预测框架**：
+- **`ChemFix-GNN`（`GNNConformationRefinementFramework`，CLI `--track chemfix_gnn`）**：**基于图网络的构象修复框架**（高阶 $E(3)$ 等变局部几何张量消息传递 + 原子级手性内坐标 + 物理等变偶极矩 `Dipole` 与质心电子空间广延 $\langle R^2\rangle$ 读出 + $R$ 轮闭环软平面盆地手术）；
+- **`ChemFix-Transformer`（`TransformerConformationRefinementFramework`，CLI `--track chemfix_transformer`）**：**基于 Transformer 的构象修复框架**（全局原子-化学键双螺旋图注意力 + 边级有符号 $(\sin\tau,\cos\tau)$ 内坐标 + $R$ 轮闭环软平面盆地手术）。
 
 - **设计理论**：[全量几何修正架构.md](docs/全量几何修正架构.md)
-- **分数据集实验方案**：[分数据集实验方案.md](docs/分数据集实验方案.md)
+- **分数据集独立实验方案（零跨数据集微调）**：[分数据集实验方案.md](docs/分数据集实验方案.md)
 - **代码地图**：[CODEMAP.md](docs/CODEMAP.md)
 
 ---
@@ -58,9 +60,18 @@ CONCURRENT_BASELINE=1 DEVICES_R0="0,1" DEVICES_R3="2,3,4,5,6,7" GLOBAL_BATCH_SIZ
 # 方式 C：无需外部数据，合成多骨架四类面构象端到端验证表 1 + 表 2 + 表 3 自动产出
 QUICK_TEST=1 FULL_SUITE=1 bash scripts/run_main_table.sh
 
-# 方式 D：全数据集全任务单靶标从头训练主方法套件（PCQ 1项 + M3D 8项 + QM9 从头训 12项 + 18项零训练内部消融，无 QM9 微调）
+# 方式 D：按数据集严格独立实验、零跨数据集微调的三大主表与零训练模块内消融套件（ICML 终版方案）
+#   1) 双构象修复框架 (ChemFix-GNN & ChemFix-Transformer) 全数据集独立从头训练 (36训) + 18项零训练内部消融：
 LIST_ONLY=1 bash scripts/run_main_all_tasks.sh
 bash scripts/run_main_all_tasks.sh
+
+#   2) 主表 II —— Molecule3D (GotenNet Table 2 样式 5 列，100% M3D 独立原生训练，70训 + 6零训评 = 76项)：
+LIST_ONLY=1 bash scripts/run_m3d_rdkit_suite.sh
+MODEL_TIER=full bash scripts/run_m3d_rdkit_suite.sh
+
+#   3) 主表 III —— QM9 (全 12 项性质，100% QM9 独立原生训练，168训 + 13零训评 = 181项)：
+LIST_ONLY=1 bash scripts/run_qm9_native_suite.sh
+MODEL_TIER=full bash scripts/run_qm9_native_suite.sh
 ```
 
 流水线在每完成一个实验臂后（以及训练途中每隔 `eval_every` 步落盘 `progress_metrics.json` 时）均可自动或手动刷新主表产物：

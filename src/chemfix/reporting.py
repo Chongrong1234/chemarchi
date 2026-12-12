@@ -1809,11 +1809,11 @@ def _build_main_all_tasks_manifest(
     n_eval = sum(1 for a in arms if a["steps"] == 0)
 
     md_lines = [
-        "# 双构象修复框架（ChemFix-GNN & ChemFix-Transformer）全数据集单任务训练清单",
+        "# 双构象修复框架（ChemFix-GNN & ChemFix-Transformer）全数据集独立原生单任务训练清单",
         "",
         "- **双框架范式封装**：① **`ChemFix-GNN`**（基于图网络的构象修复框架，`--track chemfix_gnn`）；② **`ChemFix-Transformer`**（基于 Transformer 的构象修复框架，`--track chemfix_transformer`）。",
-        "- **执行准则**：① **主表按数据集严格分立**（PCQM4Mv2 `1` 任务 + Molecule3D GotenNet样式 `5` 列 + QM9 `12` 任务）；② **QM9 100% 原生模型从头训练**（严禁任何预训练/微调实验，纯粹验证原生构象修复框架有效性）；③ **所有模块内部消融 100% 零新训练**！",
-        f"- **总计**：**{len(arms)} 项** = **{n_train} 个双框架主方法原生单任务训练**（PCQ `2` + M3D `10` + QM9 原生从头 `24`） + **{n_eval} 个零训练模块内部消融评估**",
+        "- **执行准则**：① **三大数据集严格独立实验、零跨数据集微调**（PCQM4Mv2、Molecule3D、QM9 全部在各自训练集上 100% 随机初始化原生从头训练，不存在任何跨数据集预训练迁移或微调现象）；② **主表按数据集分立**（PCQM4Mv2 `1` 任务 + Molecule3D GotenNet样式 `5` 列 + QM9 `12` 任务）；③ **所有模块内部消融 100% 零新训练**！",
+        f"- **总计**：**{len(arms)} 项** = **{n_train} 个双框架主方法独立原生单任务训练**（PCQ `2` + M3D `10` + QM9 `24`） + **{n_eval} 个零训练模块内部消融评估**",
         "",
         "| 实验模块 | 项数 (训+0训评) | 任务覆盖 |",
         "| --- | :---: | --- |",
@@ -1873,8 +1873,7 @@ def _build_gap_rdkit_sota_manifest(
     pcq_steps = 1_500_000 if budget_profile == "paper" else 100_000
     m3d_steps = 300_000 if budget_profile == "paper" else 100_000
     qm9_goten_steps = 500_000 if budget_profile == "paper" else 40_000
-    qm9_demol_steps = 100_000 if budget_profile == "paper" else 40_000
-    unimol_ft_steps = 50_000 if budget_profile == "paper" else 20_000
+    qm9_demol_steps = 300_000 if budget_profile == "paper" else 40_000
 
     arms: list[dict[str, Any]] = []
 
@@ -1935,10 +1934,10 @@ def _build_gap_rdkit_sota_manifest(
         "全计划唯一一次 PCQ 训练：DeMol + ChemFix (R=3) 正面对标 21 个文献无 DFT 基线",
     )
 
-    # Table 2: Molecule3D Random & Scaffold (gap only, strict RDKit-only eval + PCQ decontamination)
+    # Table 2: Molecule3D Random & Scaffold (gap only, strict RDKit-only independent native eval, zero cross-dataset FT)
     for ds, sp_desc in (
-        ("m3d", "Molecule3D 6:2:2 Random (零碰撞索引 + PCQ去污掩码)"),
-        ("m3d_scaffold", "Molecule3D 6:2:2 Bemis-Murcko Scaffold OOD (+ PCQ去污掩码)"),
+        ("m3d", "Molecule3D 6:2:2 Random (零碰撞索引, 100% M3D 独立原生训练)"),
+        ("m3d_scaffold", "Molecule3D 6:2:2 Bemis-Murcko Scaffold OOD (100% M3D 独立原生训练)"),
     ):
         if ds == "m3d":
             _add(
@@ -1948,23 +1947,11 @@ def _build_gap_rdkit_sota_manifest(
                 ds,
                 sp_desc,
                 "vanilla_baseline",
-                "0 (开源HF ckpt)",
+                "0 (M3D单库HF ckpt 0训)",
                 0,
                 "RichXuOvO/GTMGC_Large-Molecule3D-Random-Gap",
-                "ICLR'24 Spotlight 开源 HF ckpt 零训练无 DFT gap 预测基线",
+                "ICLR'24 Spotlight 在 Molecule3D 单库独立训练的开源 HF ckpt 零训练无 DFT 评测",
             )
-        _add(
-            "Table 2 主表：Molecule3D (gap, RDKit-Only)",
-            f"FT_unimol2_{ds}",
-            "unimol2",
-            ds,
-            sp_desc,
-            "vanilla_baseline",
-            "0 (预训练ckpt短微调)",
-            unimol_ft_steps,
-            "dptech/Uni-Mol2 (84M)",
-            "NeurIPS'24 Uni-Mol2 官方开源预训练权重在 RDKit 构象上单靶标 gap 微调",
-        )
         _add(
             "Table 2 主表：Molecule3D (gap, RDKit-Only)",
             f"E0_visnet_{ds}",
@@ -2182,7 +2169,7 @@ def _build_gap_rdkit_sota_manifest(
         "# ICML 极简高密 `gap`-Only 实验清单（严格无 DFT / RDKit-Only 评测 + 100% 零训练模块内消融）",
         "",
         f"- **评测铁律**：全表仅评测 **`gap` ($\\Delta\\epsilon$, HOMO-LUMO Gap)**；测试期**严禁输入任何真实 DFT 坐标**（100% RDKit ETKDGv3+MMFF 输入）",
-        f"- **总实验项**：**{len(arms)} 项** = **{n_train} 个单靶标 `gap` 训练/短微调任务**（其中 **PCQM4Mv2 全程仅 1 次训练**！） + **{n_eval} 个零训练任务**（开源 `ckpt` 直评 + `K=4` 等算力集成 + **18 项零训练模块内部消融**）",
+        f"- **总实验项**：**{len(arms)} 项** = **{n_train} 个单数据集独立原生单靶标 `gap` 训练任务**（零跨数据集微调！） + **{n_eval} 个零训练任务**（单库开源 `ckpt` 直评 + `K=4` 等算力集成 + **18 项零训练模块内部消融**）",
         "",
         "| 实验模块 | 项数 (训+0训评) | 核心说明 |",
         "| --- | :---: | --- |",
@@ -2473,7 +2460,6 @@ def _build_m3d_rdkit_main_manifest(
     """
     multi_seed = len(seeds) > 1
     m3d_steps = 300_000 if budget_profile == "paper" else 100_000
-    ft_steps = 50_000 if budget_profile == "paper" else 20_000
 
     def _fid(base: str, s: int) -> str:
         return f"{base}_s{s}" if multi_seed else base
@@ -2524,22 +2510,22 @@ def _build_m3d_rdkit_main_manifest(
     )
 
     for s in seeds:
-        # Tier A: 2D / 2D->3D Open-Source Ckpt & Native 2D Virtual-Node GNN
+        # Tier A: 2D / 2D->3D Single-Dataset M3D Checkpoint & Native 2D Virtual-Node GNN
         _add_m3d(
-            "Tier A: 2D 与开源 2D->3D 基线",
+            "Tier A: 2D 与单库 2D->3D 基线 (零跨库微调)",
             _fid("CKPT_gtmgc_m3d_gap", s),
             "gtmgc",
             "m3d",
             "gap",
             "vanilla_baseline",
-            "0 (HF 开源 ckpt 0训)",
+            "0 (M3D单库HF ckpt 0训)",
             0,
             "RichXuOvO/GTMGC_Large-Molecule3D-Random-Gap",
-            "ICLR'24 Spotlight 官方开源 HF 权重零训练无 DFT 评测",
+            "ICLR'24 Spotlight 在 Molecule3D 单库独立训练的开源 HF 权重零训练无 DFT 评测",
         )
         for ds, tgt in goten_t2_cols:
             _add_m3d(
-                "Tier A: 2D 与开源 2D->3D 基线",
+                "Tier A: 2D 与单库 2D->3D 基线 (零跨库微调)",
                 _fid(f"E0_gin_vn_{ds}_{tgt}", s),
                 "gin_vn",
                 ds,
@@ -2548,52 +2534,34 @@ def _build_m3d_rdkit_main_manifest(
                 "0 (2D Virtual-Node)",
                 m3d_steps,
                 "--track gin_vn --preset base",
-                f"GotenNet Table 2 同划分 2D GIN-Virtual 基线 ({ds}/{tgt})",
+                f"GotenNet Table 2 同划分 M3D 独立从头训练 2D GIN-Virtual 基线 ({ds}/{tgt})",
             )
 
-        # Tier B: Official 3D Foundation Pretrained Checkpoints (Uni-Mol ICLR'23 & Uni-Mol2 NeurIPS'24)
-        for tr_u, sz_u, label_u in (
-            ("unimol", "v1", "Uni-Mol (ICLR'23, 209M 无标签RDKit预训练 ckpt)"),
-            ("unimol2", "84m", "Uni-Mol2 (NeurIPS'24, 838M 无标签RDKit预训练 ckpt)"),
-        ):
-            for ds, tgt in goten_t2_cols:
-                _add_m3d(
-                    "Tier B: 3D 预训练大模型 (官方 ckpt 短微调)",
-                    _fid(f"FT_{tr_u}_{ds}_{tgt}", s),
-                    tr_u,
-                    ds,
-                    tgt,
-                    "vanilla_baseline",
-                    "0 (开源ckpt微调)",
-                    ft_steps,
-                    f"eval_opensource_ckpts.py ({tr_u} {sz_u})",
-                    f"{label_u} 在 RDKit 构象上单任务微调 ({ds}/{tgt})",
-                )
-
-        # Tier C: Mainstream 3D Equivariant / Invariant Architectures on RDKit Conformers
-        tier_c_models: tuple[tuple[str, str, str], ...] = (
-            ("schnet", "--track schnet --preset base", "NeurIPS'17 距离不变连续滤波 3D GNN"),
-            ("dimenetpp", "--track dimenetpp --preset base", "NeurIPS'20W 键角方向消息传递 3D GNN"),
-            ("comenet", "--track comenet --preset base", "NeurIPS'22 完备三维扭转不变 3D GNN (DIG)"),
-            ("painn", "--track painn --preset base", "ICML'21 经典 E(3) 向量-标量等变 GNN (含等变Dipole头)"),
-            ("et", "--track et --preset base", "ICLR'22 TorchMD-NET E(3) 等变 Transformer"),
-            ("leftnet", "--track leftnet --preset base", "NeurIPS'23 局部标架 SE(3) 等变网络"),
-            ("tensornet", "--track tensornet --preset base", "NeurIPS'23 O(3) 二阶笛卡尔张量等变网络"),
-            ("visnet", "--track visnet --preset base", "Nat. Commun.'24 向量-标量几何交互等变网络"),
-            ("goten", "configs/chemfix_gnn_m3d.json (--no-refine)", "ICLR'25 原版无改动 GotenNet 在 RDKit 构象上的基线"),
-            ("demol", "configs/chemfix_transformer_m3d.json (--no-refine)", "ICLR'26 原版无改动 DeMol 在 M3D 从头训无泄漏 RDKit 基线"),
+        # Tier B: Mainstream 3D Equivariant / Invariant Architectures (100% M3D Independent Native Scratch on RDKit)
+        tier_b_models: tuple[tuple[str, str, str], ...] = (
+            ("schnet", "--track schnet --preset base", "NeurIPS'17 距离不变连续滤波 3D GNN (M3D 独立从头训练)"),
+            ("dimenetpp", "--track dimenetpp --preset base", "NeurIPS'20W 键角方向消息传递 3D GNN (M3D 独立从头训练)"),
+            ("spherenet", "--track spherenet --preset base", "ICLR'22 球坐标扭转消息传递 3D GNN (M3D 独立从头训练)"),
+            ("comenet", "--track comenet --preset base", "NeurIPS'22 完备三维扭转不变 3D GNN (M3D 独立从头训练)"),
+            ("painn", "--track painn --preset base", "ICML'21 经典 E(3) 向量-标量等变 GNN (含等变Dipole头, M3D 独立从头训练)"),
+            ("et", "--track et --preset base", "ICLR'22 TorchMD-NET E(3) 等变 Transformer (M3D 独立从头训练)"),
+            ("leftnet", "--track leftnet --preset base", "NeurIPS'23 局部标架 SE(3) 等变网络 (M3D 独立从头训练)"),
+            ("tensornet", "--track tensornet --preset base", "NeurIPS'23 O(3) 二阶笛卡尔张量等变网络 (M3D 独立从头训练)"),
+            ("visnet", "--track visnet --preset base", "Nat. Commun.'24 向量-标量几何交互等变网络 (M3D 独立从头训练)"),
+            ("goten", "configs/chemfix_gnn_m3d.json (--no-refine)", "ICLR'25 原版无改动 GotenNet 在 M3D RDKit 构象上独立从头训练"),
+            ("demol", "configs/chemfix_transformer_m3d.json (--no-refine)", "ICLR'26 原版无改动 DeMol 在 M3D RDKit 构象上独立从头训练"),
         )
-        for tr_c, cfg_c, desc_c in tier_c_models:
+        for tr_c, cfg_c, desc_c in tier_b_models:
             for ds, tgt in goten_t2_cols:
                 prefix = "E0_vanilla" if tr_c in ("goten", "demol") else "E0"
                 _add_m3d(
-                    "Tier C: 主流 3D 等变/不变架构 (统一 RDKit 构象复现)",
+                    "Tier B: 主流 3D 等变/不变架构 (100% M3D 独立从头训练, 统一 RDKit 构象)",
                     _fid(f"{prefix}_{tr_c}_{ds}_{tgt}", s),
                     tr_c,
                     ds,
                     tgt,
                     "vanilla_baseline",
-                    "0 (RDKit Single-Pass)",
+                    "0 (RDKit Native Scratch)",
                     m3d_steps,
                     cfg_c,
                     f"{desc_c} ({ds}/{tgt})",
@@ -2602,7 +2570,7 @@ def _build_m3d_rdkit_main_manifest(
         # Equal-compute 0-training K=4 conformer ensemble on GotenNet R=0
         for ds, tgt in goten_t2_cols:
             _add_m3d(
-                "Tier C: 主流 3D 等变/不变架构 (统一 RDKit 构象复现)",
+                "Tier B: 主流 3D 等变/不变架构 (100% M3D 独立从头训练, 统一 RDKit 构象)",
                 _fid(f"E0ens4_goten_{ds}_{tgt}", s),
                 "goten",
                 ds,
@@ -2614,14 +2582,14 @@ def _build_m3d_rdkit_main_manifest(
                 f"零训练开销：GotenNet R=0 四构象测试期平均 ({ds}/{tgt})",
             )
 
-        # Tier D: Our Dual Conformation Refinement Frameworks (ChemFix-GNN & ChemFix-Transformer)
+        # Tier C: Our Dual Conformation Refinement Frameworks (100% M3D Independent Native Scratch)
         for tr_m, arm_stem, cfg_m, label_m in (
-            ("chemfix_gnn", "E3_chemfix_gnn", "configs/chemfix_gnn_m3d.json", "ChemFix-GNN: 基于图网络的构象修复框架 (R=3, Ours)"),
-            ("chemfix_transformer", "E1_chemfix_tf", "configs/chemfix_transformer_m3d.json", "ChemFix-Transformer: 基于 Transformer 的构象修复框架 (R=3, Ours)"),
+            ("chemfix_gnn", "E3_chemfix_gnn", "configs/chemfix_gnn_m3d.json", "ChemFix-GNN: 基于图网络的构象修复框架 (R=3, M3D 独立从头训练)"),
+            ("chemfix_transformer", "E1_chemfix_tf", "configs/chemfix_transformer_m3d.json", "ChemFix-Transformer: 基于 Transformer 的构象修复框架 (R=3, M3D 独立从头训练)"),
         ):
             for ds, tgt in goten_t2_cols:
                 _add_m3d(
-                    "Tier D: 本文双构象修复框架 (ChemFix-GNN & ChemFix-Transformer)",
+                    "Tier C: 本文双构象修复框架 (100% M3D 独立从头训练, 零跨库微调)",
                     _fid(f"{arm_stem}_{ds}_{tgt}", s),
                     tr_m,
                     ds,
@@ -2640,10 +2608,11 @@ def _build_m3d_rdkit_main_manifest(
     n_eval = sum(1 for a in arms if a["steps"] == 0)
 
     md_lines = [
-        "# Molecule3D 主表完整 RDKit 评测套件清单（对标 GotenNet Table 2 样式）",
+        "# Molecule3D 主表完整独立原生 RDKit 评测套件清单（对标 GotenNet Table 2 样式 · 零跨数据集微调）",
         "",
-        "- **表格列结构（100% 对齐 GotenNet ICLR'25 Table 2）**：`Random (6:2:2)` 四项性质 `$\\mu$, $\\varepsilon_{\\text{HOMO}}$, $\\varepsilon_{\\text{LUMO}}$, $\\Delta\\varepsilon$` + 自动标准化均值 `std.` + `Scaffold OOD (6:2:2)` `$\\Delta\\varepsilon$`（每个方法仅需 **5 个单任务**，比 4+4 省 37.5% 算力！）",
-        f"- **总计**：**{len(arms)} 项**（含主流方法分层可按 `CORE` / `EXTENDED` 自由筛选运行）",
+        "- **独立实验铁律**：Molecule3D 实验**彻底杜绝任何跨数据集预训练迁移或微调**（无 PCQ→M3D 迁移、无 Uni-Mol/Uni-Mol2 跨库微调），所有模型均在 Molecule3D `6:2:2` 训练集上 100% 独立原生从头训练并在统一 RDKit 构象上评测！",
+        "- **表格列结构（100% 对齐 GotenNet ICLR'25 Table 2）**：`Random (6:2:2)` 四项性质 `$\\mu$, $\\varepsilon_{\\text{HOMO}}$, $\\varepsilon_{\\text{LUMO}}$, $\\Delta\\varepsilon$` + 自动标准化均值 `std.` + `Scaffold OOD (6:2:2)` `$\\Delta\\varepsilon$`（每个方法 **5 个单任务**）",
+        f"- **总计**：**{len(arms)} 项** = **{n_train} 个 M3D 独立原生单任务训练** + **{n_eval} 个零训练评测**",
         "",
         "| 方法分层 | 项数 (训+0训评) |",
         "| --- | :---: |",
