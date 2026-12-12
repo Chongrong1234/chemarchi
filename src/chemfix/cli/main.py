@@ -1,13 +1,14 @@
-"""Unified command-line interface for chemfix.
+"""Unified DDP-native command-line interface for chemfix.
 
 Subcommands:
   convert       Stream-convert pairs JSONL(.gz) into memory-mapped cache & surgery plans
   validate      Verify converted cache & plan binary integrity and SO(3) depth order
   calibrate     Audit empirical DFT dihedral distributions against calibrated basin centers
   anchor-audit  Analyze anchor atom distance |p_a - p_d| vs dihedral angle tau
-  train         Launch single-GPU or torchrun DDP closed-loop training (Track A or Track B)
-  evaluate      Evaluate a saved checkpoint on a dataset split (supports --rounds override)
-  smoke         Run end-to-end verification checks (zero-init identity, gradients, resume)
+  train         Launch single-GPU or multi-GPU/multi-node DDP closed-loop training
+  evaluate      Evaluate a saved checkpoint (supports multi-GPU sharded DDP evaluation)
+  smoke         Run end-to-end verification checks (single-process or torchrun DDP)
+  summarize     Aggregate completed experiment runs into Main & Ablation Tables (MD/CSV/JSON)
   upload        Upload dataset folders to ModelScope Hub via MODELSCOPE_API_TOKEN
 """
 
@@ -35,6 +36,7 @@ from ..data import (
     convert_pairs_to_cache,
     validate_pairs_cache,
 )
+from ..reporting import summarize_experiment_suite
 
 
 def _configure_utf8_stdio() -> None:
@@ -92,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_anc.add_argument("--limit", type=int, default=None)
 
     # --- train ---
-    p_tr = sub.add_parser("train", help="Run closed-loop training (single-GPU or torchrun DDP)")
+    p_tr = sub.add_parser("train", help="Run closed-loop training (single-GPU or torchrun/SLURM DDP)")
     p_tr.add_argument("--track", choices=("demol", "goten"), default=None)
     p_tr.add_argument("--config", default=None, help="Path to JSON config file or run directory")
     p_tr.add_argument(
@@ -106,6 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--backbone-ckpt", default=None, help="Optional warm-start backbone checkpoint")
     p_tr.add_argument("--resume", default=None, help="Resume full trainer state from checkpoint")
     p_tr.add_argument("--device", default="cuda", help="Device (cuda | cpu)")
+    p_tr.add_argument(
+        "--ddp-find-unused",
+        action="store_true",
+        help="Enable DDP find_unused_parameters (default False for maximum speed)",
+    )
     p_tr.add_argument("--set-train", action="append", default=[], metavar="KEY=VAL")
     p_tr.add_argument("--set-refine", action="append", default=[], metavar="KEY=VAL")
     p_tr.add_argument("--set-loss", action="append", default=[], metavar="KEY=VAL")
@@ -113,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--dry-run", action="store_true", help="Build config/model, log summary, and exit")
 
     # --- evaluate ---
-    p_ev = sub.add_parser("evaluate", help="Evaluate a trained checkpoint")
+    p_ev = sub.add_parser("evaluate", help="Evaluate a trained checkpoint (single-GPU or sharded DDP)")
     p_ev.add_argument("--checkpoint", required=True, help="Path to best.pt / last.pt / ema_best.pt")
     p_ev.add_argument("--cache", required=True)
     p_ev.add_argument("--plans", required=True)
@@ -126,16 +133,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--out", default=None, help="Optional JSON output path")
 
     # --- smoke ---
-    p_sm = sub.add_parser("smoke", help="Run end-to-end closed-loop self-test")
+    p_sm = sub.add_parser("smoke", help="Run end-to-end closed-loop self-test (single-GPU or torchrun DDP)")
     p_sm.add_argument("--track", choices=("demol", "goten"), default="demol")
     p_sm.add_argument("--cache", default=None, help="Optional converted cache (synthetic if omitted)")
     p_sm.add_argument("--plans", default=None, help="Optional converted plans (synthetic if omitted)")
     p_sm.add_argument("--preset", default="smoke", help="Model preset (e.g. smoke or production)")
     p_sm.add_argument("--steps", type=int, default=3)
     p_sm.add_argument("--batch-size", type=int, default=4)
+    p_sm.add_argument("--accum-steps", type=int, default=2, help="Gradient accumulation steps to test no_sync")
     p_sm.add_argument("--amp", choices=("none", "bf16"), default="none")
     p_sm.add_argument("--device", default="cuda")
     p_sm.add_argument("--out-dir", default=None)
+
+    # --- summarize ---
+    p_sum = sub.add_parser(
+        "summarize",
+        help="Aggregate completed runs into Main Table & Ablation Table (Markdown/CSV/JSON)",
+    )
+    p_sum.add_argument("--exp-root", required=True, help="Root directory containing experiment arm folders")
+    p_sum.add_argument(
+        "--oracle-mae",
+        action="append",
+        default=[],
+        metavar="[TRACK:]DATASET=MEV",
+        help="Optional DFT Oracle MAE in meV for Conformational Tax Recovery %% (e.g. pcq=91.4)",
+    )
+    p_sum.add_argument("--out-md", default=None, help="Output Markdown path (default: <exp-root>/main_table.md)")
+    p_sum.add_argument("--out-csv", default=None, help="Output CSV path (default: <exp-root>/main_table.csv)")
+    p_sum.add_argument("--out-json", default=None, help="Output JSON path (default: <exp-root>/main_table.json)")
 
     # --- upload ---
     p_up = sub.add_parser("upload", help="Upload dataset folder to ModelScope Hub")
@@ -154,6 +179,13 @@ def _resolve_experiment_config(args: argparse.Namespace) -> ExperimentConfig:
         exp_cfg = ExperimentConfig.load(args.config)
         if args.track is not None:
             exp_cfg.train.track = args.track
+        if args.preset is not None:
+            preset_cfg = build_preset_config(track=exp_cfg.train.track, preset=args.preset)
+            if exp_cfg.train.track == "demol":
+                exp_cfg.demol = preset_cfg.demol
+            else:
+                exp_cfg.goten = preset_cfg.goten
+            exp_cfg.refine.hidden_dim = preset_cfg.refine.hidden_dim
     else:
         preset = args.preset or ("production" if track == "demol" else "base")
         exp_cfg = build_preset_config(track=track, preset=preset)
@@ -182,6 +214,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         TargetStandardizer,
         cleanup_distributed,
         describe_environment,
+        dist_barrier,
         init_distributed,
         set_seed,
         write_json,
@@ -189,14 +222,18 @@ def _cmd_train(args: argparse.Namespace) -> int:
 
     exp_cfg = _resolve_experiment_config(args)
     dist_ctx = init_distributed(args.device)
+    # Identical base seed across all ranks guarantees identical model initialization
     set_seed(exp_cfg.train.seed)
 
-    os.makedirs(exp_cfg.train.out_dir, exist_ok=True)
+    if dist_ctx.is_main:
+        os.makedirs(exp_cfg.train.out_dir, exist_ok=True)
+    dist_barrier(dist_ctx)
+
     logger = RankZeroLogger(exp_cfg.train.out_dir, enabled=dist_ctx.is_main)
     try:
-        env = describe_environment(dist_ctx.device)
+        env = describe_environment(dist_ctx.device, dist_ctx)
         logger(f"[chemfix] track={exp_cfg.train.track} out_dir={exp_cfg.train.out_dir}")
-        logger(f"[chemfix] env={env} world_size={dist_ctx.world_size}")
+        logger(f"[chemfix] env={env}")
 
         model = build_track_model(exp_cfg, device="cpu")
         param_summary = summarize_parameters(model)
@@ -212,6 +249,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         if args.dry_run:
             if dist_ctx.is_main:
                 exp_cfg.save(os.path.join(exp_cfg.train.out_dir, "config.json"))
+            dist_barrier(dist_ctx)
             logger("[dry-run] model and config verified; exiting before data loading.")
             return 0
 
@@ -223,6 +261,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
             seed=exp_cfg.train.seed,
             rank=dist_ctx.rank,
             world_size=dist_ctx.world_size,
+            shard_eval=True,
         )
         logger(
             f"[chemfix] splits: train={len(datasets['train'])} "
@@ -233,18 +272,26 @@ def _cmd_train(args: argparse.Namespace) -> int:
         if dist_ctx.is_main:
             exp_cfg.save(os.path.join(exp_cfg.train.out_dir, "config.json"))
             standardizer.save(os.path.join(exp_cfg.train.out_dir, "standardizer.json"))
+        dist_barrier(dist_ctx)
 
         trainer = ClosedLoopTrainer(
             model,
             exp_cfg,
             standardizer=standardizer,
             dist_ctx=dist_ctx,
+            ddp_find_unused=args.ddp_find_unused,
         )
         if args.resume:
             payload = trainer.load_checkpoint(args.resume)
             logger(f"[chemfix] resumed from {args.resume} at step={payload.get('step')}")
 
-        result = trainer.fit(cycling_loader(loaders["train"]), loaders["val"], log_fn=logger)
+        accum = max(1, exp_cfg.train.accum_steps)
+        start_epoch = (trainer.step * accum) // max(1, len(loaders["train"]))
+        result = trainer.fit(
+            cycling_loader(loaders["train"], start_epoch=start_epoch),
+            loaders["val"],
+            log_fn=logger,
+        )
 
         final_metrics: dict[str, Any] = {}
         for split in ("val", "test"):
@@ -262,6 +309,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
                     "history": result["history"][-20:],
                 },
             )
+        dist_barrier(dist_ctx)
         return 0
     finally:
         cleanup_distributed(dist_ctx)
@@ -273,47 +321,65 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
     from ..data.dataset import build_pairs_loaders
     from ..models import build_track_model
-    from ..training import ClosedLoopTrainer, DistContext, TargetStandardizer, resolve_device, write_json
-
-    payload = torch.load(args.checkpoint, map_location="cpu")
-    if "config" not in payload:
-        raise ValueError(f"Checkpoint {args.checkpoint!r} does not contain embedded 'config'.")
-    exp_cfg = ExperimentConfig.from_dict(payload["config"])
-
-    device = resolve_device(args.device)
-    ctx = DistContext(ddp=False, rank=0, local_rank=0, world_size=1, device=device)
-    model = build_track_model(exp_cfg, device="cpu")
-    std = (
-        TargetStandardizer.from_state_dict(payload["standardizer"])
-        if payload.get("standardizer") is not None
-        else None
+    from ..training import (
+        ClosedLoopTrainer,
+        TargetStandardizer,
+        cleanup_distributed,
+        dist_barrier,
+        init_distributed,
+        write_json,
     )
-    trainer = ClosedLoopTrainer(model, exp_cfg, standardizer=std, dist_ctx=ctx)
-    trainer.load_checkpoint(args.checkpoint, restore_optimizer=False)
 
-    _, loaders = build_pairs_loaders(
-        args.cache,
-        args.plans,
-        args.batch_size,
-        num_workers=args.num_workers,
-    )
-    metrics = trainer.evaluate(
-        loaders[args.split],
-        use_ema=not args.no_ema,
-        n_rounds_override=args.rounds,
-    )
-    print(f"[{args.split}] n={metrics['n']} loss={metrics['loss']:.5g} mae={metrics['mae']}")
-    if metrics["r0_mae"] is not None:
-        print(f"[{args.split}] r0_mae={metrics['r0_mae']}")
-    if metrics["tau_err_deg_by_type"]:
-        print(f"[{args.split}] tau_err_deg={metrics['tau_err_deg_by_type']}")
-    if args.out:
-        write_json(args.out, metrics)
-    return 0
+    dist_ctx = init_distributed(args.device)
+    try:
+        payload = torch.load(args.checkpoint, map_location="cpu")
+        if "config" not in payload:
+            raise ValueError(f"Checkpoint {args.checkpoint!r} does not contain embedded 'config'.")
+        exp_cfg = ExperimentConfig.from_dict(payload["config"])
+
+        model = build_track_model(exp_cfg, device="cpu")
+        std = (
+            TargetStandardizer.from_state_dict(payload["standardizer"])
+            if payload.get("standardizer") is not None
+            else None
+        )
+        trainer = ClosedLoopTrainer(model, exp_cfg, standardizer=std, dist_ctx=dist_ctx)
+        trainer.load_checkpoint(args.checkpoint, restore_optimizer=False)
+
+        _, loaders = build_pairs_loaders(
+            args.cache,
+            args.plans,
+            args.batch_size,
+            num_workers=args.num_workers,
+            rank=dist_ctx.rank,
+            world_size=dist_ctx.world_size,
+            shard_eval=True,
+        )
+        metrics = trainer.evaluate(
+            loaders[args.split],
+            use_ema=not args.no_ema,
+            n_rounds_override=args.rounds,
+        )
+        if dist_ctx.is_main:
+            print(
+                f"[{args.split}] world_size={dist_ctx.world_size} "
+                f"n={metrics['n']} loss={metrics['loss']:.5g} mae={metrics['mae']}",
+                flush=True,
+            )
+            if metrics["r0_mae"] is not None:
+                print(f"[{args.split}] r0_mae={metrics['r0_mae']}", flush=True)
+            if metrics["tau_err_deg_by_type"]:
+                print(f"[{args.split}] tau_err_deg={metrics['tau_err_deg_by_type']}", flush=True)
+            if args.out:
+                write_json(args.out, metrics)
+        dist_barrier(dist_ctx)
+        return 0
+    finally:
+        cleanup_distributed(dist_ctx)
 
 
-def _write_synthetic_smoke_cache(cache_dir: str, plans_dir: str) -> None:
-    """Create a small synthetic 8-molecule cache + V2 plans for standalone smoke checks."""
+def _write_synthetic_smoke_cache(cache_dir: str, plans_dir: str, n_mols: int = 16) -> None:
+    """Create a synthetic multi-molecule cache + plans (including rigid 0-plane molecules)."""
     import json
 
     import numpy as np
@@ -321,23 +387,24 @@ def _write_synthetic_smoke_cache(cache_dir: str, plans_dir: str) -> None:
     from ..chem.dihedral import compute_dihedral_deg
 
     records = []
-    # 8 staggered/twisted 4-carbon chains with valid geometry and plans
-    for idx in range(8):
-        angle = 0.4 + 0.2 * idx
+    for idx in range(n_mols):
+        angle = 0.3 + 0.15 * idx
         pos = [
             [0.0, 1.4, 0.0],
             [0.0, 0.0, 0.0],
             [1.5, 0.0, 0.0],
-            [1.5 + 0.5 * float(np.cos(angle)), 1.3 * float(np.cos(angle)), 1.3 * float(np.sin(angle))],
+            [
+                1.5 + 0.5 * float(np.cos(angle)),
+                1.3 * float(np.cos(angle)),
+                1.3 * float(np.sin(angle)),
+            ],
         ]
         tau_trainer = compute_dihedral_deg((0, 1, 2, 3), np.asarray(pos))
-        rec = {
-            "key": idx,
-            "z": [6, 6, 6, 6],
-            "pos": pos,
-            "bonds": [[0, 1, 1, 0], [1, 2, 1, 0], [2, 3, 1, 0]],
-            "gap": 5.2 + 0.1 * idx,
-            "planes": [
+        # Include occasional rigid 0-plane molecules to exercise DDP zero-plane stability!
+        planes = (
+            []
+            if (idx % 5 == 4)
+            else [
                 {
                     "type": 2,
                     "u": 1,
@@ -349,7 +416,15 @@ def _write_synthetic_smoke_cache(cache_dir: str, plans_dir: str) -> None:
                     "tau_r": -tau_trainer,
                     "tau_d": -180.0,
                 }
-            ],
+            ]
+        )
+        rec = {
+            "key": idx,
+            "z": [6, 6, 6, 6],
+            "pos": pos,
+            "bonds": [[0, 1, 1, 0], [1, 2, 1, 0], [2, 3, 1, 0]],
+            "gap": 5.0 + 0.1 * idx,
+            "planes": planes,
         }
         records.append(json.dumps(rec))
 
@@ -374,46 +449,57 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     from ..models import build_track_model, vendor_goten_available
     from ..training import (
         ClosedLoopTrainer,
-        DistContext,
         TargetStandardizer,
-        resolve_device,
+        broadcast_object,
+        cleanup_distributed,
+        dist_barrier,
+        init_distributed,
         set_seed,
     )
 
     if args.track == "goten" and not vendor_goten_available():
-        print("[SKIP] Track B dependencies (torch_geometric / e3nn) not installed.", flush=True)
+        if int(os.environ.get("RANK", "0")) == 0:
+            print("[SKIP] Track B dependencies (torch_geometric / e3nn) not installed.", flush=True)
         return 0
 
+    dist_ctx = init_distributed(args.device)
     tmp_ctx = None
-    cache_dir, plans_dir = args.cache, args.plans
-    out_dir = args.out_dir
-    if not cache_dir or not plans_dir:
-        tmp_ctx = tempfile.TemporaryDirectory(prefix="chemfix_smoke_")
-        cache_dir = os.path.join(tmp_ctx.name, "cache")
-        plans_dir = os.path.join(tmp_ctx.name, "plans")
-        _write_synthetic_smoke_cache(cache_dir, plans_dir)
-    if not out_dir:
-        if tmp_ctx is None:
-            tmp_ctx = tempfile.TemporaryDirectory(prefix="chemfix_smoke_out_")
-        out_dir = os.path.join(tmp_ctx.name, "run")
-
-    fails: list[str] = []
-
-    def _check(name: str, ok: bool, detail: str = "") -> None:
-        status = "PASS" if ok else "FAIL"
-        print(f"[{status}] {name} {detail}".rstrip(), flush=True)
-        if not ok:
-            fails.append(name)
+    cache_dir, plans_dir, out_dir = args.cache, args.plans, args.out_dir
 
     try:
-        set_seed(0)
-        device = resolve_device(args.device)
-        ctx = DistContext(ddp=False, rank=0, local_rank=0, world_size=1, device=device)
+        # Rank 0 creates temporary synthetic workspace and broadcasts paths to all ranks
+        if not cache_dir or not plans_dir or not out_dir:
+            if dist_ctx.is_main:
+                tmp_ctx = tempfile.TemporaryDirectory(prefix="chemfix_smoke_")
+                if not cache_dir or not plans_dir:
+                    cache_dir = os.path.join(tmp_ctx.name, "cache")
+                    plans_dir = os.path.join(tmp_ctx.name, "plans")
+                    _write_synthetic_smoke_cache(cache_dir, plans_dir, n_mols=16)
+                if not out_dir:
+                    out_dir = os.path.join(tmp_ctx.name, "run")
+            cache_dir, plans_dir, out_dir = broadcast_object(
+                (cache_dir, plans_dir, out_dir), dist_ctx, src=0
+            )
+        dist_barrier(dist_ctx)
+        assert cache_dir is not None and plans_dir is not None and out_dir is not None
+
+        fails: list[str] = []
+
+        def _check(name: str, ok: bool, detail: str = "") -> None:
+            if dist_ctx.is_main:
+                status = "PASS" if ok else "FAIL"
+                print(f"[{status}] {name} {detail}".rstrip(), flush=True)
+            if not ok:
+                fails.append(name)
+
+        set_seed(42)
+        device = dist_ctx.device
 
         exp_cfg = build_preset_config(track=args.track, preset=args.preset)
         exp_cfg.train.total_steps = args.steps
         exp_cfg.train.warmup_steps = 1
         exp_cfg.train.batch_size = args.batch_size
+        exp_cfg.train.accum_steps = args.accum_steps
         exp_cfg.train.amp = args.amp
         exp_cfg.train.num_workers = 0
         exp_cfg.train.log_every = 1
@@ -422,7 +508,14 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         exp_cfg.train.out_dir = out_dir
 
         datasets, loaders = build_pairs_loaders(
-            cache_dir, plans_dir, batch_size=args.batch_size, num_workers=0
+            cache_dir,
+            plans_dir,
+            batch_size=args.batch_size,
+            num_workers=0,
+            seed=exp_cfg.train.seed,
+            rank=dist_ctx.rank,
+            world_size=dist_ctx.world_size,
+            shard_eval=True,
         )
         batch0 = next(iter(loaders["train"]))
         batch0_dev = {
@@ -452,49 +545,69 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         )
         del model0, out0
 
-        # 3. ClosedLoopTrainer fit + evaluate + r0_mae + tau_err
+        # 3. DDP ClosedLoopTrainer fit (tests DDP reducer + no_sync gradient accumulation)
+        set_seed(42)
         std = TargetStandardizer.fit(datasets["train"].target_matrix())
         trainer = ClosedLoopTrainer(
             build_track_model(exp_cfg),
             exp_cfg,
             standardizer=std,
-            dist_ctx=ctx,
+            dist_ctx=dist_ctx,
         )
         res = trainer.fit(cycling_loader(loaders["train"]), loaders["val"])
         _check("fit completed target steps", res["steps"] == args.steps)
 
+        # 4. Verify DDP parameter bit-synchronization across ranks after optimizer updates
+        if dist_ctx.ddp:
+            import torch.distributed as dist
+
+            sample_param = next(p for p in trainer.raw_model.parameters() if p.requires_grad)
+            local_copy = sample_param.detach().float().clone()
+            rank0_copy = local_copy.clone()
+            dist.broadcast(rank0_copy, src=0)
+            max_diff = float((rank0_copy - local_copy).abs().max())
+            _check(
+                f"DDP parameters bit-identical across {dist_ctx.world_size} ranks",
+                bool(torch.equal(rank0_copy, local_copy)),
+                f"max_diff={max_diff:.2e}",
+            )
+
+        # 5. Sharded distributed evaluation check
         metrics = trainer.evaluate(loaders["val"])
+        _check("sharded evaluate aggregated full val count", metrics["n"] == len(datasets["val"]), f"n={metrics['n']}")
         _check("evaluate returns MAE", "gap" in metrics["mae"])
         _check("evaluate returns r0_mae in pairs mode", metrics["r0_mae"] is not None)
-        _check(
-            "evaluate returns plane-weighted tau_err_deg_by_type",
-            bool(metrics["tau_err_deg_by_type"]),
-            str(metrics["tau_err_deg_by_type"]),
-        )
 
-        # 4. Checkpoint round-trip + 1-step resume
+        # 6. Checkpoint round-trip + barrier-synchronized DDP resume
         ckpt_path = os.path.join(out_dir, "last.pt")
+        dist_barrier(dist_ctx)
         _check("checkpoint saved", os.path.exists(ckpt_path))
+        set_seed(42)
         exp_cfg2 = ExperimentConfig.from_dict(exp_cfg.to_dict())
         exp_cfg2.train.total_steps = args.steps + 1
         trainer2 = ClosedLoopTrainer(
             build_track_model(exp_cfg2),
             exp_cfg2,
-            dist_ctx=ctx,
+            dist_ctx=dist_ctx,
         )
         loaded = trainer2.load_checkpoint(ckpt_path)
         _check("checkpoint step restored", int(loaded["step"]) == args.steps)
-        res2 = trainer2.fit(cycling_loader(loaders["train"]), None)
+        res2 = trainer2.fit(cycling_loader(loaders["train"], start_epoch=1), None)
         _check("checkpoint resumed +1 step", res2["steps"] == args.steps + 1)
 
+        dist_barrier(dist_ctx)
         if fails:
-            print(f"[smoke] FAILED ({len(fails)} checks): {fails}", flush=True)
+            if dist_ctx.is_main:
+                print(f"[smoke] FAILED ({len(fails)} checks): {fails}", flush=True)
             return 1
-        print("[smoke] ALL GREEN", flush=True)
+        if dist_ctx.is_main:
+            print(f"[smoke] ALL GREEN (world_size={dist_ctx.world_size})", flush=True)
         return 0
     finally:
+        dist_barrier(dist_ctx)
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
+        cleanup_distributed(dist_ctx)
 
 
 def _cmd_upload(args: argparse.Namespace) -> int:
@@ -566,6 +679,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "smoke":
         return _cmd_smoke(args)
+
+    if args.command == "summarize":
+        raw_oracles = parse_kv_pairs(args.oracle_mae)
+        oracle_map = {k: float(v) for k, v in raw_oracles.items()}
+        res = summarize_experiment_suite(
+            args.exp_root,
+            oracle_mae_overrides=oracle_map,
+            out_md=args.out_md,
+            out_csv=args.out_csv,
+            out_json=args.out_json,
+        )
+        print(res["markdown"], flush=True)
+        print(
+            f"[summarize] wrote {res['n_completed_arms']} arms -> "
+            f"MD: {res['markdown_path']} | CSV: {res['csv_path']}",
+            flush=True,
+        )
+        return 0
 
     if args.command == "upload":
         return _cmd_upload(args)

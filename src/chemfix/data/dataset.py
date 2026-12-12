@@ -1,13 +1,14 @@
-"""PyTorch Datasets, dense batch collation, and single-dataset DataLoader builders."""
+"""PyTorch Datasets, dense batch collation, and DDP-sharded DataLoader builders."""
 
 from __future__ import annotations
 
+import random
 from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Sampler
 from torch.utils.data.distributed import DistributedSampler
 
 from ..chem.graph import pairwise_distances
@@ -76,6 +77,47 @@ class PairsDataset(Dataset[dict[str, Any]]):
         close_mmap_dict(self.plans)
 
 
+class DistributedEvalSampler(Sampler[int]):
+    """Zero-padding, non-overlapping deterministic shard sampler for DDP evaluation.
+
+    Unlike ``torch.utils.data.DistributedSampler(drop_last=False)``, which pads
+    duplicate samples at the tail so every rank has equal length, this sampler
+    assigns each evaluation sample ``i`` to exactly one rank (``i % world_size == rank``).
+    Combined with ``all_reduce(SUM)`` over sufficient statistics, distributed
+    evaluation matches single-process evaluation identically without duplicate bias.
+    """
+
+    def __init__(self, dataset_len: int, num_replicas: int = 1, rank: int = 0) -> None:
+        if num_replicas < 1:
+            raise ValueError(f"num_replicas must be >= 1, got {num_replicas}")
+        if not (0 <= rank < num_replicas):
+            raise ValueError(f"rank {rank} out of range [0, {num_replicas})")
+        self.dataset_len = int(dataset_len)
+        self.num_replicas = int(num_replicas)
+        self.rank = int(rank)
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(range(self.rank, self.dataset_len, self.num_replicas))
+
+    def __len__(self) -> int:
+        if self.rank >= self.dataset_len:
+            return 0
+        return (self.dataset_len - 1 - self.rank) // self.num_replicas + 1
+
+
+def _seed_worker_factory(base_seed: int, rank: int):
+    """Build deterministic rank- and worker-specific PRNG initializer."""
+    offset = int(base_seed) + int(rank) * 100_000
+
+    def _init_fn(worker_id: int) -> None:
+        worker_seed = (offset + worker_id) % (2**32)
+        random.seed(worker_seed)
+        np.random.seed(worker_seed)
+        torch.manual_seed(worker_seed)
+
+    return _init_fn
+
+
 def collate_molecules(items: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
     """Pad ragged molecular graph items into dense tensors with structure-aware masks."""
     b = len(items)
@@ -130,7 +172,7 @@ def collate_molecules(items: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
 
             # Bond-level structure-aware mask: line-graph adjacency + conjugated 2-hop + self
             line_adj = it["line_shared"] >= 0
-            is_conj = (it["bond_fields"][:, 1] == 2)
+            is_conj = it["bond_fields"][:, 1] == 2
             conj_adj = line_adj & (is_conj[:, None] & is_conj[None, :])
             conj_2hop = (conj_adj.astype(np.int32) @ conj_adj.astype(np.int32)) > 0
             bb = line_adj | conj_2hop
@@ -178,8 +220,8 @@ def collate_plans(plan_items: list[dict[str, Any]], n_max: int) -> dict[str, tor
     quads = np.zeros((b, q_max, 4), dtype=np.int64)
     quad_mask = np.zeros((b, q_max), dtype=bool)
     quad_sub = np.zeros((b, q_max, n_max), dtype=bool)
-    quad_type = np.zeros((b, q_max), dtype=np.int64)     # 0 = PLANE_PAD
-    quad_basin = np.full((b, q_max), -1, dtype=np.int64) # -1 = unlabeled/padded
+    quad_type = np.zeros((b, q_max), dtype=np.int64)      # 0 = PLANE_PAD
+    quad_basin = np.full((b, q_max), -1, dtype=np.int64)  # -1 = unlabeled/padded
     quad_delta = np.zeros((b, q_max), dtype=np.float32)
     quad_ring = np.zeros((b, q_max), dtype=np.int64)
     quad_depth = np.zeros((b, q_max), dtype=np.int64)
@@ -229,11 +271,20 @@ def build_pairs_loaders(
     seed: int = 42,
     rank: int = 0,
     world_size: int = 1,
+    shard_eval: bool = True,
     train_split_ids: tuple[int, ...] = (0,),
     val_split_ids: tuple[int, ...] = (1,),
     test_split_ids: tuple[int, ...] = (2,),
 ) -> tuple[dict[str, PairsDataset], dict[str, DataLoader[dict[str, Any]]]]:
-    """Build single-dataset train/val/test DataLoaders with DDP shard support."""
+    """Build single-dataset train/val/test DataLoaders with full DDP shard support.
+
+    When ``world_size > 1``:
+    - ``train`` uses ``DistributedSampler`` (equal batch count across all ranks so
+      DDP gradient all-reduce step counts stay strictly aligned).
+    - ``val`` and ``test`` use ``DistributedEvalSampler`` when ``shard_eval=True``
+      so each rank evaluates a disjoint ``1 / world_size`` slice with zero duplicate
+      padding (``ClosedLoopTrainer.evaluate`` aggregates exact sums via ``all_reduce``).
+    """
     train_ds = PairsDataset(cache_dir, plan_dir, split_ids=train_split_ids)
     val_ds = PairsDataset(cache_dir, plan_dir, split_ids=val_split_ids)
     test_ds = PairsDataset(cache_dir, plan_dir, split_ids=test_split_ids)
@@ -251,57 +302,88 @@ def build_pairs_loaders(
     }
     if num_workers > 0:
         common_kwargs["persistent_workers"] = True
-        common_kwargs["pin_memory"] = True
+        common_kwargs["pin_memory"] = torch.cuda.is_available()
+        common_kwargs["worker_init_fn"] = _seed_worker_factory(seed, rank)
 
-    sampler: DistributedSampler[dict[str, Any]] | None = None
+    train_sampler: DistributedSampler[dict[str, Any]] | None = None
     generator: torch.Generator | None = None
     if world_size > 1:
-        sampler = DistributedSampler(
+        # Only drop tail samples if dataset has at least one sample per rank;
+        # otherwise DistributedSampler pads to world_size so no rank is starved.
+        sampler_drop_last = len(train_ds) >= world_size
+        train_sampler = DistributedSampler(
             train_ds,
             num_replicas=world_size,
             rank=rank,
             shuffle=True,
             seed=seed,
-            drop_last=True,
+            drop_last=sampler_drop_last,
         )
+        per_rank_len = len(train_sampler)
     else:
         generator = torch.Generator()
         generator.manual_seed(seed)
+        per_rank_len = len(train_ds)
 
-    drop_last = len(train_ds) >= batch_size * max(1, world_size)
+    loader_drop_last = per_rank_len >= batch_size
+
+    val_sampler = (
+        DistributedEvalSampler(len(val_ds), num_replicas=world_size, rank=rank)
+        if (world_size > 1 and shard_eval)
+        else None
+    )
+    test_sampler = (
+        DistributedEvalSampler(len(test_ds), num_replicas=world_size, rank=rank)
+        if (world_size > 1 and shard_eval)
+        else None
+    )
+
     loaders: dict[str, DataLoader[dict[str, Any]]] = {
         "train": DataLoader(
             train_ds,
             batch_size=batch_size,
-            shuffle=(sampler is None),
-            sampler=sampler,
+            shuffle=(train_sampler is None),
+            sampler=train_sampler,
             generator=generator,
-            drop_last=drop_last,
+            drop_last=loader_drop_last,
             **common_kwargs,
         ),
         "val": DataLoader(
             val_ds,
             batch_size=batch_size,
             shuffle=False,
+            sampler=val_sampler,
             **common_kwargs,
         ),
         "test": DataLoader(
             test_ds,
             batch_size=batch_size,
             shuffle=False,
+            sampler=test_sampler,
             **common_kwargs,
         ),
     }
     return datasets, loaders
 
 
-def cycling_loader(loader: DataLoader[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+def cycling_loader(
+    loader: DataLoader[dict[str, Any]],
+    *,
+    start_epoch: int = 0,
+) -> Iterator[dict[str, Any]]:
     """Infinite step-driven iterator advancing ``DistributedSampler.set_epoch``."""
     sampler = getattr(loader, "sampler", None)
-    epoch = 0
+    epoch = max(0, int(start_epoch))
     while True:
         if hasattr(sampler, "set_epoch"):
             sampler.set_epoch(epoch)
+        yielded = 0
         for batch in loader:
+            yielded += 1
             yield batch
+        if yielded == 0:
+            raise ValueError(
+                "Training DataLoader yielded 0 batches in an epoch. "
+                "Ensure dataset size >= world_size and check batch_size / drop_last."
+            )
         epoch += 1

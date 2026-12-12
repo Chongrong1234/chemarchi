@@ -24,6 +24,7 @@ from .validator import ValidationReport, validate_pairs_cache
 
 if TYPE_CHECKING:
     from .dataset import (
+        DistributedEvalSampler,
         PairsDataset,
         build_pairs_loaders,
         collate_molecules,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "DistributedEvalSampler",
     "PairsDataset",
     "ValidationReport",
     "audit_anchor_distance_vs_tau",
@@ -59,6 +61,7 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     if name in {
+        "DistributedEvalSampler",
         "PairsDataset",
         "build_pairs_loaders",
         "collate_molecules",

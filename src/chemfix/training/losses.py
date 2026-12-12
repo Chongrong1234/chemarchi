@@ -100,10 +100,14 @@ class MultiTaskLoss(nn.Module):
         atom_logits: torch.Tensor,
         atom_class: torch.Tensor,
         masked_atoms: torch.Tensor,
+        mask_token: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        anchor = atom_logits.sum() * 0.0
+        if mask_token is not None:
+            anchor = anchor + mask_token.sum() * 0.0
         if not bool(masked_atoms.any()):
-            return atom_logits.sum() * 0.0
-        return F.cross_entropy(atom_logits[masked_atoms], atom_class[masked_atoms])
+            return anchor
+        return F.cross_entropy(atom_logits[masked_atoms], atom_class[masked_atoms]) + anchor
 
     def coord_loss(
         self,
@@ -158,24 +162,33 @@ class MultiTaskLoss(nn.Module):
 
         aux = out.aux
         if aux:
-            if cfg.w_mask != 0.0 and "atom_logits" in aux:
-                l_mask = self.mask_loss(
-                    aux["atom_logits"], batch["atom_class"].long(), aux["masked_atoms"]
-                )
-                total = total + cfg.w_mask * l_mask
-                parts["mask"] = float(l_mask.detach())
-            if cfg.w_coord != 0.0 and "coord_pred" in aux:
-                l_coord = self.coord_loss(
-                    aux["coord_pred"], aux["coord_target"], aux["coord_noise"], aux["atom_mask"]
-                )
-                total = total + cfg.w_coord * l_coord
-                parts["coord"] = float(l_coord.detach())
-            if cfg.w_bond != 0.0 and "bond_logits" in aux:
-                l_bond = self.bond_loss(
-                    aux["bond_logits"], batch["bond_gt"].bool(), aux["aa_mask"]
-                )
-                total = total + cfg.w_bond * l_bond
-                parts["bond"] = float(l_bond.detach())
+            if "atom_logits" in aux:
+                if cfg.w_mask != 0.0:
+                    l_mask = self.mask_loss(
+                        aux["atom_logits"], batch["atom_class"].long(), aux["masked_atoms"]
+                    )
+                    total = total + cfg.w_mask * l_mask
+                    parts["mask"] = float(l_mask.detach())
+                else:
+                    total = total + aux["atom_logits"].sum() * 0.0
+            if "coord_pred" in aux:
+                if cfg.w_coord != 0.0:
+                    l_coord = self.coord_loss(
+                        aux["coord_pred"], aux["coord_target"], aux["coord_noise"], aux["atom_mask"]
+                    )
+                    total = total + cfg.w_coord * l_coord
+                    parts["coord"] = float(l_coord.detach())
+                else:
+                    total = total + aux["coord_pred"].sum() * 0.0
+            if "bond_logits" in aux:
+                if cfg.w_bond != 0.0:
+                    l_bond = self.bond_loss(
+                        aux["bond_logits"], batch["bond_gt"].bool(), aux["aa_mask"]
+                    )
+                    total = total + cfg.w_bond * l_bond
+                    parts["bond"] = float(l_bond.detach())
+                else:
+                    total = total + aux["bond_logits"].sum() * 0.0
 
         parts["task_total"] = float(total.detach())
         return total, parts
@@ -207,7 +220,17 @@ def compute_geometry_supervision_loss(
     basin = plan["quad_basin"].long()
     unit_mask = plan["quad_mask"].bool() & (basin > 0)
     if not bool(unit_mask.any()):
-        return out.prop.sum() * 0.0, {}
+        # Keep refinement head parameters in DDP autograd graph with 0 gradient
+        # if this rank's micro-batch contains only rigid molecules (0 rotatable planes).
+        zero_anchor = out.prop.sum() * 0.0
+        for h in out.head_rounds:
+            for val in h.values():
+                if torch.is_tensor(val) and val.requires_grad:
+                    zero_anchor = zero_anchor + val.sum() * 0.0
+        for pr in out.pos_rounds:
+            if pr.requires_grad:
+                zero_anchor = zero_anchor + pr.sum() * 0.0
+        return zero_anchor, {}
 
     has_basin_head = bool(out.head_rounds) and any("refine_logits" in h for h in out.head_rounds)
     if has_basin_head:

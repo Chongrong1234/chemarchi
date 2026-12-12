@@ -37,9 +37,15 @@ chem-fix/
 │   │   ├── ema.py                   # 裸模型 EMA 影子权重与线性 warmup/decay 调度器
 │   │   ├── dist.py                  # DDP 进程组生命周期、随机种子、Rank-0 日志与原子 checkpoint 保存
 │   │   └── trainer.py               # ClosedLoopTrainer（双轨统一训练、AMP、梯度累积、r0_mae 与逐类 tau_err 评测）
+│   ├── reporting.py                 # 零 PyTorch 依赖实验主表/消融副表与预注册三门判决自动汇总器（MD/CSV/JSON）
 │   └── cli/
-│       └── main.py                  # chemfix 统一命令行入口（convert/validate/calibrate/anchor-audit/train/evaluate/smoke/upload）
+│       └── main.py                  # chemfix 统一命令行入口（convert/validate/calibrate/anchor-audit/train/evaluate/smoke/summarize/upload）
 ├── scripts/                         # 参数化 Shell 启动脚本（无任何硬编码路径或凭据）
+│   ├── prepare_all_data.sh          # 一键下载、M3D 七分片合并、多进程流式转换与完整性校验
+│   ├── run_main_table.sh            # 一键全量主表/消融实验矩阵调度（支持 DDP、分卡并发对照、断点续训与自动汇总出表）
+│   ├── convert_dataset.sh           # 单数据集转换与校验脚本
+│   ├── train_demol.sh               # 轨道 A 单实验启动器（单卡 / 单机多卡 / 多机多卡 DDP）
+│   └── train_goten.sh               # 轨道 B 单实验启动器（单卡 / 单机多卡 / 多机多卡 DDP）
 ├── vendor/gotennet/                 # 上游 GotenNet (MIT) 源码 fork（含 ic_proj 注入与热启动加载修复）
 └── tests/                           # 单元测试与端到端集成测试套件
 ```

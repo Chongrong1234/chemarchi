@@ -221,8 +221,10 @@ class BasinRefineHead(nn.Module):
 
         logits = self.dir_head(feat)
         raw_delta = torch.tanh(self.mag_head(feat)) * self.delta_limit
-        # Slot 0 ('stay') carries zero offset so selecting stay yields exact identity
-        stay_zero = torch.zeros_like(raw_delta[..., :1])
+        # Multiply slot 0 by 0.0 (rather than detached zeros_like) so selecting 'stay'
+        # is an exact identity while keeping mag_head in the DDP autograd graph even
+        # on micro-batches with zero rotatable planes.
+        stay_zero = raw_delta[..., :1] * 0.0
         delta = torch.cat([stay_zero, raw_delta[..., 1:]], dim=-1)
 
         one_hot = st_gumbel(logits, gumbel_tau, valid=valid)

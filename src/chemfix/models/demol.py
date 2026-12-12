@@ -381,6 +381,9 @@ class DeMolTrack(nn.Module):
             m3 = masked_atoms.unsqueeze(-1).to(h_a.dtype)
             type_emb = self.atom_emb[0](atom_fields[..., 0])
             h_a = h_a - type_emb * m3 + self.mask_token * m3
+        elif run_aux_heads:
+            # Keep mask_token attached with 0 gradient when mask_ratio==0 under DDP
+            h_a = h_a + self.mask_token * 0.0
 
         h_a = self.input_drop(h_a)
         h_b = self.input_drop(h_b)
